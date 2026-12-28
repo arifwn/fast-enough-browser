@@ -1,0 +1,587 @@
+{
+  "cbErrors": {
+    "readFileMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "open",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, open 'missing.txt'"
+    },
+    "readFileDir": {
+      "name": "Error",
+      "code": "EISDIR",
+      "errno": -21,
+      "syscall": "read",
+      "message": "EISDIR: illegal operation on a directory, read"
+    },
+    "writeFileDir": {
+      "name": "Error",
+      "code": "EISDIR",
+      "errno": -21,
+      "syscall": "open",
+      "path": "dir",
+      "message": "EISDIR: illegal operation on a directory, open 'dir'"
+    },
+    "statMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "stat",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, stat 'missing.txt'"
+    },
+    "lstatMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "lstat",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, lstat 'missing.txt'"
+    },
+    "fstatBadFd": {
+      "name": "Error",
+      "code": "EBADF",
+      "errno": -9,
+      "syscall": "fstat",
+      "message": "EBADF: bad file descriptor, fstat"
+    },
+    "readdirMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "scandir",
+      "path": "missing-dir",
+      "message": "ENOENT: no such file or directory, scandir 'missing-dir'"
+    },
+    "readdirFile": {
+      "name": "Error",
+      "code": "ENOTDIR",
+      "errno": -20,
+      "syscall": "scandir",
+      "path": "file.txt",
+      "message": "ENOTDIR: not a directory, scandir 'file.txt'"
+    },
+    "mkdirExists": {
+      "name": "Error",
+      "code": "EEXIST",
+      "errno": -17,
+      "syscall": "mkdir",
+      "path": "dir",
+      "message": "EEXIST: file already exists, mkdir 'dir'"
+    },
+    "mkdtempMissingParent": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "mkdtemp",
+      "path": "no-parent/pre-iLmcje",
+      "message": "ENOENT: no such file or directory, mkdtemp 'no-parent/pre-iLmcje'"
+    },
+    "rmMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "lstat",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, lstat 'missing.txt'"
+    },
+    "rmDirNoRec": {
+      "name": "SystemError",
+      "code": "ERR_FS_EISDIR",
+      "errno": 21,
+      "syscall": "rm",
+      "path": "dir",
+      "message": "Path is a directory: rm returned EISDIR (is a directory) dir"
+    },
+    "rmdirMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "rmdir",
+      "path": "missing-dir",
+      "message": "ENOENT: no such file or directory, rmdir 'missing-dir'"
+    },
+    "rmdirNonEmpty": {
+      "name": "Error",
+      "code": "ENOTEMPTY",
+      "errno": -39,
+      "syscall": "rmdir",
+      "path": "dir",
+      "message": "ENOTEMPTY: directory not empty, rmdir 'dir'"
+    },
+    "unlinkMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "unlink",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, unlink 'missing.txt'"
+    },
+    "unlinkDir": {
+      "name": "Error",
+      "code": "EISDIR",
+      "errno": -21,
+      "syscall": "unlink",
+      "path": "dir",
+      "message": "EISDIR: illegal operation on a directory, unlink 'dir'"
+    },
+    "renameMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "rename",
+      "path": "missing.txt",
+      "dest": "dst.txt",
+      "message": "ENOENT: no such file or directory, rename 'missing.txt' -> 'dst.txt'"
+    },
+    "copyFileMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "copyfile",
+      "path": "missing.txt",
+      "dest": "dst.txt",
+      "message": "ENOENT: no such file or directory, copyfile 'missing.txt' -> 'dst.txt'"
+    },
+    "copyFileExcl": {
+      "name": "Error",
+      "code": "EEXIST",
+      "errno": -17,
+      "syscall": "copyfile",
+      "path": "file.txt",
+      "dest": "file.txt",
+      "message": "EEXIST: file already exists, copyfile 'file.txt' -> 'file.txt'"
+    },
+    "accessMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "access",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, access 'missing.txt'"
+    },
+    "realpathMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "lstat",
+      "path": "__ROOT__/missing.txt",
+      "message": "ENOENT: no such file or directory, lstat '__ROOT__/missing.txt'"
+    },
+    "realpathNativeMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "realpath",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, realpath 'missing.txt'"
+    },
+    "readlinkMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "readlink",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, readlink 'missing.txt'"
+    },
+    "readlinkFile": {
+      "name": "Error",
+      "code": "EINVAL",
+      "errno": -22,
+      "syscall": "readlink",
+      "path": "file.txt",
+      "message": "EINVAL: invalid argument, readlink 'file.txt'"
+    },
+    "symlinkExists": {
+      "name": "Error",
+      "code": "EEXIST",
+      "errno": -17,
+      "syscall": "symlink",
+      "path": "file.txt",
+      "dest": "file.txt",
+      "message": "EEXIST: file already exists, symlink 'file.txt' -> 'file.txt'"
+    },
+    "linkMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "link",
+      "path": "missing.txt",
+      "dest": "dst.txt",
+      "message": "ENOENT: no such file or directory, link 'missing.txt' -> 'dst.txt'"
+    },
+    "chmodMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "chmod",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, chmod 'missing.txt'"
+    },
+    "utimesMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "utime",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, utime 'missing.txt'"
+    },
+    "truncateMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "open",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, open 'missing.txt'"
+    },
+    "ftruncateBadFd": {
+      "name": "Error",
+      "code": "EBADF",
+      "errno": -9,
+      "syscall": "ftruncate",
+      "message": "EBADF: bad file descriptor, ftruncate"
+    },
+    "openMissing": {
+      "name": "Error",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "open",
+      "path": "missing.txt",
+      "message": "ENOENT: no such file or directory, open 'missing.txt'"
+    },
+    "closeBadFd": {
+      "name": "Error",
+      "code": "EBADF",
+      "errno": -9,
+      "syscall": "close",
+      "message": "EBADF: bad file descriptor, close"
+    },
+    "fsyncBadFd": {
+      "name": "Error",
+      "code": "EBADF",
+      "errno": -9,
+      "syscall": "fsync",
+      "message": "EBADF: bad file descriptor, fsync"
+    },
+    "readBadFd": {
+      "name": "Error",
+      "code": "EBADF",
+      "errno": -9,
+      "syscall": "read",
+      "message": "EBADF: bad file descriptor, read"
+    },
+    "writeBadFd": {
+      "name": "Error",
+      "code": "EBADF",
+      "errno": -9,
+      "syscall": "write",
+      "message": "EBADF: bad file descriptor, write"
+    }
+  },
+  "missingCbErrors": {
+    "readFile": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "readFileOpts": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received type string ('utf8')"
+    },
+    "writeFile": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "appendFile": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "stat": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "lstat": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "fstat": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "readdir": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "mkdir": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "mkdtemp": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "rmdir": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "unlink": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "rename": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "copyFile": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "access": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "exists": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "realpath": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "readlink": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "symlink": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "link": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "chmod": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "utimes": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "truncate": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "ftruncate": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "open": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received type string ('r')"
+    },
+    "close": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received type number (123)"
+    },
+    "fsync": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "read": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received undefined"
+    },
+    "write": {
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"cb\" argument must be of type function. Received type number (1)"
+    }
+  },
+  "promiseErrors": {
+    "readFileMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "open",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, open 'missing.txt'"
+      }
+    },
+    "statMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "stat",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, stat 'missing.txt'"
+      }
+    },
+    "lstatMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "lstat",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, lstat 'missing.txt'"
+      }
+    },
+    "readdirMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "scandir",
+        "path": "missing-dir",
+        "message": "ENOENT: no such file or directory, scandir 'missing-dir'"
+      }
+    },
+    "mkdirExists": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "EEXIST",
+        "errno": -17,
+        "syscall": "mkdir",
+        "path": "dir",
+        "message": "EEXIST: file already exists, mkdir 'dir'"
+      }
+    },
+    "rmMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "lstat",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, lstat 'missing.txt'"
+      }
+    },
+    "rmDirNoRec": {
+      "ok": false,
+      "error": {
+        "name": "SystemError",
+        "code": "ERR_FS_EISDIR",
+        "errno": 21,
+        "syscall": "rm",
+        "path": "dir",
+        "message": "Path is a directory: rm returned EISDIR (is a directory) dir"
+      }
+    },
+    "unlinkMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "unlink",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, unlink 'missing.txt'"
+      }
+    },
+    "renameMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "rename",
+        "path": "missing.txt",
+        "dest": "dst.txt",
+        "message": "ENOENT: no such file or directory, rename 'missing.txt' -> 'dst.txt'"
+      }
+    },
+    "copyFileMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "copyfile",
+        "path": "missing.txt",
+        "dest": "dst.txt",
+        "message": "ENOENT: no such file or directory, copyfile 'missing.txt' -> 'dst.txt'"
+      }
+    },
+    "accessMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "access",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, access 'missing.txt'"
+      }
+    },
+    "realpathMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "realpath",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, realpath 'missing.txt'"
+      }
+    },
+    "openMissing": {
+      "ok": false,
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2,
+        "syscall": "open",
+        "path": "missing.txt",
+        "message": "ENOENT: no such file or directory, open 'missing.txt'"
+      }
+    }
+  },
+  "order": [
+    "top microtask",
+    "top nextTick",
+    "fs.stat cb",
+    "stat cb -> nextTick",
+    "stat cb -> microtask",
+    "fsp.stat then",
+    "fsp then -> microtask",
+    "fsp then -> nextTick",
+    "top setTimeout 0"
+  ]
+}

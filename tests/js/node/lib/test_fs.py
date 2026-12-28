@@ -22,12 +22,10 @@ def fs_runtime(tmp_path):
     return rt, tmp_path
 
 
-def test_fs_exports_only_sync_api(fs_runtime):
+def test_fs_exports_no_watch_yet(fs_runtime):
     rt, _ = fs_runtime
-    has_async = rt.realm.evaluate_script(
-        "['readFile', 'writeFile', 'promises', 'watch'].some((k) => k in fs)"
-    )
-    assert has_async is False
+    has_watch = rt.realm.evaluate_script("'watch' in fs")
+    assert has_watch is False
 
 
 def test_read_write_append_and_paths(fs_runtime):

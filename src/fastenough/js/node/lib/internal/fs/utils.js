@@ -1,0 +1,245 @@
+// Shared helpers for `fs` callback and `fs/promises` APIs (`internal/fs/utils`).
+'use strict';
+
+const { Buffer } = require('buffer');
+const { codes } = require('internal/errors');
+const { setImmediate } = require('internal/timers/main');
+
+const { Error, Number, Promise } = globalThis;
+const { isView: ArrayBufferIsView } = ArrayBuffer;
+const { isInteger: NumberIsInteger } = Number;
+
+function validateCallback(cb) {
+  if (typeof cb !== 'function') {
+    throw new codes.ERR_INVALID_ARG_TYPE('cb', 'function', cb);
+  }
+  return cb;
+}
+
+function validateSymlinkType(type) {
+  if (
+    type === undefined ||
+    type === null ||
+    type === 'dir' ||
+    type === 'file' ||
+    type === 'junction'
+  ) {
+    return type;
+  }
+  throw new codes.ERR_INVALID_ARG_VALUE(
+    'type',
+    type,
+    "must be one of: 'dir', 'file', 'junction', null, undefined"
+  );
+}
+
+// Schedule synchronous fs work on a later turn of the loop (no I/O phase yet).
+function schedule(work, cb) {
+  setImmediate(() => {
+    let result;
+    try {
+      result = work();
+    } catch (err) {
+      cb(err);
+      return;
+    }
+    if (result === undefined) cb(null);
+    else cb(null, result);
+  });
+}
+
+function runAsync(work) {
+  return new Promise((resolve, reject) => {
+    setImmediate(() => {
+      try {
+        resolve(work());
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
+function fileClosedError(syscall) {
+  const err = new Error('file closed');
+  err.code = 'EBADF';
+  err.syscall = syscall;
+  return err;
+}
+
+function validateBufferBounds(buffer, offset, length) {
+  if (!ArrayBufferIsView(buffer)) {
+    throw new codes.ERR_INVALID_ARG_TYPE(
+      'buffer',
+      ['Buffer', 'TypedArray', 'DataView'],
+      buffer
+    );
+  }
+  if (
+    typeof offset !== 'number' ||
+    !NumberIsInteger(offset) ||
+    offset < 0 ||
+    offset > buffer.byteLength
+  ) {
+    throw new codes.ERR_OUT_OF_RANGE(
+      'offset',
+      `>= 0 and <= ${buffer.byteLength}`,
+      offset
+    );
+  }
+  if (
+    typeof length !== 'number' ||
+    !NumberIsInteger(length) ||
+    length < 0 ||
+    length > buffer.byteLength - offset
+  ) {
+    throw new codes.ERR_OUT_OF_RANGE(
+      'length',
+      `>= 0 and <= ${buffer.byteLength - offset}`,
+      length
+    );
+  }
+}
+
+function parseReadArgs(bufferOrOpts, offsetOrOpts, length, position, callback, withCallback) {
+  let cb = callback;
+  if (withCallback) {
+    if (typeof bufferOrOpts === 'function') {
+      cb = bufferOrOpts;
+      bufferOrOpts = undefined;
+    } else if (typeof offsetOrOpts === 'function') {
+      cb = offsetOrOpts;
+      offsetOrOpts = undefined;
+    } else if (typeof length === 'function') {
+      cb = length;
+      length = undefined;
+    } else if (typeof position === 'function') {
+      cb = position;
+      position = undefined;
+    }
+    validateCallback(cb);
+  }
+
+  let buffer;
+  let offset = 0;
+  let len;
+  let pos = null;
+
+  if (bufferOrOpts === undefined || bufferOrOpts === null) {
+    buffer = Buffer.alloc(16384);
+    len = buffer.byteLength;
+  } else if (typeof bufferOrOpts === 'object' && !ArrayBufferIsView(bufferOrOpts)) {
+    buffer = bufferOrOpts.buffer === undefined ? Buffer.alloc(16384) : bufferOrOpts.buffer;
+    if (!ArrayBufferIsView(buffer)) {
+      throw new codes.ERR_INVALID_ARG_TYPE(
+        'buffer',
+        ['Buffer', 'TypedArray', 'DataView'],
+        buffer
+      );
+    }
+    offset = bufferOrOpts.offset === undefined ? 0 : bufferOrOpts.offset;
+    len =
+      bufferOrOpts.length === undefined
+        ? buffer.byteLength - offset
+        : bufferOrOpts.length;
+    pos = bufferOrOpts.position === undefined ? null : bufferOrOpts.position;
+  } else {
+    buffer = bufferOrOpts;
+    if (!ArrayBufferIsView(buffer)) {
+      throw new codes.ERR_INVALID_ARG_TYPE(
+        'buffer',
+        ['Buffer', 'TypedArray', 'DataView'],
+        buffer
+      );
+    }
+    if (offsetOrOpts !== null && typeof offsetOrOpts === 'object') {
+      offset = offsetOrOpts.offset === undefined ? 0 : offsetOrOpts.offset;
+      len =
+        offsetOrOpts.length === undefined
+          ? buffer.byteLength - offset
+          : offsetOrOpts.length;
+      pos = offsetOrOpts.position === undefined ? null : offsetOrOpts.position;
+    } else {
+      offset = offsetOrOpts === undefined ? 0 : offsetOrOpts;
+      len = length === undefined ? buffer.byteLength - offset : length;
+      pos = position === undefined ? null : position;
+    }
+  }
+
+  validateBufferBounds(buffer, offset, len);
+  return { buffer, offset, length: len, position: pos, callback: cb };
+}
+
+function parseWriteArgs(data, offsetOrPosOrOpts, lengthOrEnc, position, callback, withCallback) {
+  let cb = callback;
+  if (withCallback) {
+    if (typeof offsetOrPosOrOpts === 'function') {
+      cb = offsetOrPosOrOpts;
+      offsetOrPosOrOpts = undefined;
+    } else if (typeof lengthOrEnc === 'function') {
+      cb = lengthOrEnc;
+      lengthOrEnc = undefined;
+    } else if (typeof position === 'function') {
+      cb = position;
+      position = undefined;
+    } else {
+      cb = callback || position || lengthOrEnc || offsetOrPosOrOpts;
+    }
+    validateCallback(cb);
+  }
+
+  if (typeof data === 'string') {
+    let pos = null;
+    let enc = 'utf8';
+    if (typeof offsetOrPosOrOpts === 'string') {
+      enc = offsetOrPosOrOpts;
+    } else {
+      pos = offsetOrPosOrOpts === undefined ? null : offsetOrPosOrOpts;
+      if (lengthOrEnc !== undefined) enc = lengthOrEnc;
+    }
+    return { isString: true, data, position: pos, encoding: enc, callback: cb };
+  }
+
+  if (!ArrayBufferIsView(data)) {
+    throw new codes.ERR_INVALID_ARG_TYPE(
+      'buffer',
+      ['Buffer', 'TypedArray', 'DataView', 'string'],
+      data
+    );
+  }
+
+  let offset = 0;
+  let len = data.byteLength;
+  let pos = null;
+  if (offsetOrPosOrOpts !== null && typeof offsetOrPosOrOpts === 'object') {
+    offset = offsetOrPosOrOpts.offset === undefined ? 0 : offsetOrPosOrOpts.offset;
+    len =
+      offsetOrPosOrOpts.length === undefined
+        ? data.byteLength - offset
+        : offsetOrPosOrOpts.length;
+    pos = offsetOrPosOrOpts.position === undefined ? null : offsetOrPosOrOpts.position;
+  } else {
+    offset = offsetOrPosOrOpts === undefined ? 0 : offsetOrPosOrOpts;
+    len = lengthOrEnc === undefined ? data.byteLength - offset : lengthOrEnc;
+    pos = position === undefined ? null : position;
+  }
+  validateBufferBounds(data, offset, len);
+  return {
+    isString: false,
+    data,
+    offset,
+    length: len,
+    position: pos,
+    callback: cb,
+  };
+}
+
+module.exports = {
+  fileClosedError,
+  parseReadArgs,
+  parseWriteArgs,
+  runAsync,
+  schedule,
+  validateCallback,
+  validateSymlinkType,
+};

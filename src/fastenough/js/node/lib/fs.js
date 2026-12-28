@@ -685,37 +685,501 @@ function writeSync(fd, buffer, offsetOrPos, lengthOrEnc, position) {
   return binding.writeSync(validFd, buffer, offset, len, pos);
 }
 
+// Public asynchronous fs API -------------------------------------------
+
+const {
+  parseReadArgs,
+  parseWriteArgs,
+  schedule,
+  validateCallback,
+  validateSymlinkType,
+} = require('internal/fs/utils');
+const { setImmediate: fsSetImmediate } = require('internal/timers/main');
+const { Promise: GlobalPromise, Symbol: GlobalSymbol } = globalThis;
+const SymbolFor = GlobalSymbol.for;
+
+function _validateFileData(data) {
+  if (typeof data !== 'string' && !ArrayBufferIsView(data)) {
+    throw new codes.ERR_INVALID_ARG_TYPE(
+      'data',
+      ['string', 'Buffer', 'TypedArray', 'DataView'],
+      data
+    );
+  }
+}
+
+function readFile(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  } else {
+    callback = callback || options;
+  }
+  validateCallback(callback);
+  const opts = getOptions(options, { encoding: null, flag: 'r' });
+  stringToFlags(opts.flag, O_RDONLY);
+  if (typeof path === 'number') validateFd(path);
+  else validatePath(path);
+  schedule(() => readFileSync(path, options), callback);
+}
+
+function writeFile(file, data, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  } else {
+    callback = callback || options;
+  }
+  validateCallback(callback);
+  const opts = getOptions(options, { encoding: 'utf8', mode: 0o666, flag: 'w' });
+  stringToFlags(opts.flag, FLAGS_MAP.w);
+  validateMode(opts.mode, 0o666);
+  _validateFileData(data);
+  if (typeof file === 'number') validateFd(file);
+  else validatePath(file);
+  schedule(() => writeFileSync(file, data, options), callback);
+}
+
+function appendFile(path, data, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  } else {
+    callback = callback || options;
+  }
+  validateCallback(callback);
+  const opts = getOptions(options, { encoding: 'utf8', mode: 0o666, flag: 'a' });
+  stringToFlags(opts.flag, FLAGS_MAP.a);
+  validateMode(opts.mode, 0o666);
+  _validateFileData(data);
+  if (typeof path === 'number') validateFd(path);
+  else validatePath(path);
+  schedule(() => appendFileSync(path, data, options), callback);
+}
+
+function exists(path, callback) {
+  validateCallback(callback);
+  fsSetImmediate(() => {
+    callback(existsSync(path));
+  });
+}
+
+ObjectDefineProperty(exists, SymbolFor('nodejs.util.promisify.custom'), {
+  value: (path) =>
+    new GlobalPromise((resolve) => {
+      exists(path, resolve);
+    }),
+});
+
+function access(path, mode, callback) {
+  if (typeof mode === 'function') {
+    callback = mode;
+    mode = F_OK;
+  }
+  validateCallback(callback);
+  validatePath(path);
+  if (mode === undefined) mode = F_OK;
+  if (typeof mode !== 'number') {
+    throw new codes.ERR_INVALID_ARG_TYPE('mode', 'number', mode);
+  }
+  schedule(() => accessSync(path, mode), callback);
+}
+
+function stat(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { bigint: false, throwIfNoEntry: true });
+  validatePath(path);
+  schedule(() => statSync(path, options), callback);
+}
+
+function lstat(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { bigint: false, throwIfNoEntry: true });
+  validatePath(path);
+  schedule(() => lstatSync(path, options), callback);
+}
+
+function fstat(fd, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { bigint: false });
+  validateFd(fd);
+  schedule(() => fstatSync(fd, options), callback);
+}
+
+function readdir(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { encoding: 'utf8', withFileTypes: false, recursive: false });
+  validatePath(path);
+  schedule(() => readdirSync(path, options), callback);
+}
+
+function mkdir(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  if (typeof options === 'number') {
+    validateMode(options, 0o777);
+  } else if (options !== undefined && options !== null) {
+    if (typeof options !== 'object') {
+      throw new codes.ERR_INVALID_ARG_TYPE('options', ['number', 'Object'], options);
+    }
+    if (options.mode !== undefined) validateMode(options.mode, 0o777);
+  }
+  validatePath(path);
+  schedule(() => mkdirSync(path, options), callback);
+}
+
+function mkdtemp(prefix, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { encoding: 'utf8' });
+  validatePath(prefix, 'prefix');
+  schedule(() => mkdtempSync(prefix, options), callback);
+}
+
+function rm(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { recursive: false, force: false });
+  validatePath(path);
+  schedule(() => rmSync(path, options), callback);
+}
+
+function rmdir(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  validatePath(path);
+  schedule(() => rmdirSync(path), callback);
+}
+
+function unlink(path, callback) {
+  validateCallback(callback);
+  validatePath(path);
+  schedule(() => unlinkSync(path), callback);
+}
+
+function rename(oldPath, newPath, callback) {
+  validateCallback(callback);
+  validatePath(oldPath, 'oldPath');
+  validatePath(newPath, 'newPath');
+  schedule(() => renameSync(oldPath, newPath), callback);
+}
+
+function copyFile(src, dest, mode, callback) {
+  if (typeof mode === 'function') {
+    callback = mode;
+    mode = 0;
+  }
+  validateCallback(callback);
+  validatePath(src, 'src');
+  validatePath(dest, 'dest');
+  if (mode === undefined) mode = 0;
+  if (typeof mode !== 'number') {
+    throw new codes.ERR_INVALID_ARG_TYPE('mode', 'number', mode);
+  }
+  schedule(() => copyFileSync(src, dest, mode), callback);
+}
+
+function realpath(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { encoding: 'utf8' });
+  validatePath(path);
+  schedule(() => realpathSync(path, options), callback);
+}
+
+realpath.native = function realpathNative(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { encoding: 'utf8' });
+  validatePath(path);
+  schedule(() => realpathSync.native(path, options), callback);
+};
+
+function readlink(path, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  validateCallback(callback);
+  getOptions(options, { encoding: 'utf8' });
+  validatePath(path);
+  schedule(() => readlinkSync(path, options), callback);
+}
+
+function symlink(target, path, type, callback) {
+  if (typeof type === 'function') {
+    callback = type;
+    type = undefined;
+  }
+  validateCallback(callback);
+  validateSymlinkType(type);
+  validatePath(target, 'target');
+  validatePath(path, 'path');
+  schedule(() => symlinkSync(target, path), callback);
+}
+
+function link(existingPath, newPath, callback) {
+  validateCallback(callback);
+  validatePath(existingPath, 'existingPath');
+  validatePath(newPath, 'newPath');
+  schedule(() => linkSync(existingPath, newPath), callback);
+}
+
+function chmod(path, mode, callback) {
+  validateCallback(callback);
+  validatePath(path);
+  const m = validateMode(mode);
+  if (m === undefined) {
+    throw new codes.ERR_INVALID_ARG_TYPE('mode', 'number', mode);
+  }
+  schedule(() => chmodSync(path, mode), callback);
+}
+
+function utimes(path, atime, mtime, callback) {
+  validateCallback(callback);
+  validatePath(path);
+  toUnixTimestamp(atime, 'atime');
+  toUnixTimestamp(mtime, 'mtime');
+  schedule(() => utimesSync(path, atime, mtime), callback);
+}
+
+function truncate(path, len, callback) {
+  if (typeof len === 'function') {
+    callback = len;
+    len = 0;
+  }
+  validateCallback(callback);
+  if (typeof path === 'number') {
+    validateFd(path);
+  } else {
+    validatePath(path);
+  }
+  if (len === undefined) len = 0;
+  if (typeof len !== 'number' || !NumberIsInteger(len)) {
+    throw new codes.ERR_INVALID_ARG_TYPE('len', 'number', len);
+  }
+  schedule(() => truncateSync(path, len), callback);
+}
+
+function ftruncate(fd, len, callback) {
+  if (typeof len === 'function') {
+    callback = len;
+    len = 0;
+  }
+  validateCallback(callback);
+  validateFd(fd);
+  if (len === undefined) len = 0;
+  if (typeof len !== 'number' || !NumberIsInteger(len)) {
+    throw new codes.ERR_INVALID_ARG_TYPE('len', 'number', len);
+  }
+  schedule(() => ftruncateSync(fd, len), callback);
+}
+
+function open(path, flags, mode, callback) {
+  if (arguments.length < 3) {
+    callback = flags;
+    flags = 'r';
+    mode = 0o666;
+  } else if (typeof mode === 'function') {
+    callback = mode;
+    mode = 0o666;
+  }
+  validateCallback(callback);
+  validatePath(path);
+  if (flags === undefined) flags = 'r';
+  if (mode === undefined) mode = 0o666;
+  stringToFlags(flags, O_RDONLY);
+  validateMode(mode, 0o666);
+  schedule(() => openSync(path, flags, mode), callback);
+}
+
+function defaultCloseCallback(err) {
+  if (err != null) throw err;
+}
+
+function close(fd, callback) {
+  if (callback === undefined) {
+    callback = defaultCloseCallback;
+  } else {
+    validateCallback(callback);
+  }
+  validateFd(fd);
+  schedule(() => closeSync(fd), callback);
+}
+
+function fsync(fd, callback) {
+  validateCallback(callback);
+  validateFd(fd);
+  schedule(() => fsyncSync(fd), callback);
+}
+
+function read(fd, bufferOrOpts, offsetOrOpts, length, position, callback) {
+  const validFd = validateFd(fd);
+  const parsed = parseReadArgs(
+    bufferOrOpts,
+    offsetOrOpts,
+    length,
+    position,
+    callback,
+    true
+  );
+  fsSetImmediate(() => {
+    let bytesRead;
+    try {
+      bytesRead = readSync(
+        validFd,
+        parsed.buffer,
+        parsed.offset,
+        parsed.length,
+        parsed.position
+      );
+    } catch (err) {
+      parsed.callback(err, 0, parsed.buffer);
+      return;
+    }
+    parsed.callback(null, bytesRead, parsed.buffer);
+  });
+}
+
+function write(fd, data, offsetOrPosOrOpts, lengthOrEnc, position, callback) {
+  const validFd = validateFd(fd);
+  const parsed = parseWriteArgs(
+    data,
+    offsetOrPosOrOpts,
+    lengthOrEnc,
+    position,
+    callback,
+    true
+  );
+  fsSetImmediate(() => {
+    let written;
+    try {
+      if (parsed.isString) {
+        written = writeSync(
+          validFd,
+          parsed.data,
+          parsed.position,
+          parsed.encoding
+        );
+      } else {
+        written = writeSync(
+          validFd,
+          parsed.data,
+          parsed.offset,
+          parsed.length,
+          parsed.position
+        );
+      }
+    } catch (err) {
+      parsed.callback(err, 0, parsed.data);
+      return;
+    }
+    parsed.callback(null, written, parsed.data);
+  });
+}
+
 module.exports = {
   Dirent,
   Stats,
+  access,
   accessSync,
+  appendFile,
   appendFileSync,
+  chmod,
   chmodSync,
+  close,
   closeSync,
   constants,
+  copyFile,
   copyFileSync,
+  exists,
   existsSync,
+  fstat,
   fstatSync,
+  fsync,
   fsyncSync,
+  ftruncate,
   ftruncateSync,
+  link,
   linkSync,
+  lstat,
   lstatSync,
+  mkdir,
   mkdirSync,
+  mkdtemp,
   mkdtempSync,
+  open,
   openSync,
+  read,
+  readFile,
   readFileSync,
   readSync,
+  readdir,
   readdirSync,
+  readlink,
   readlinkSync,
+  realpath,
   realpathSync,
+  rename,
   renameSync,
+  rm,
   rmSync,
+  rmdir,
   rmdirSync,
+  stat,
   statSync,
+  symlink,
   symlinkSync,
+  truncate,
   truncateSync,
+  unlink,
   unlinkSync,
+  utimes,
   utimesSync,
+  write,
+  writeFile,
   writeFileSync,
   writeSync,
 };
+
+ObjectDefineProperty(module.exports, 'promises', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return require('fs/promises');
+  },
+});
