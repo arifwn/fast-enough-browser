@@ -548,6 +548,20 @@ realm = js.get_engine().create_agent().create_realm()
 print(realm.evaluate_script("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
 ```
 
+## js.node: runtime, console and process
+
+### `error.stack`
+
+This part is in the engine (`runtime/error_stack.py` and `builtins/error.py`), so every script has it. As V8, every error made by an `Error` constructor or thrown by the engine has an own accessor property `stack` (not enumerable, configurable), and `Error.captureStackTrace(object, constructorOpt)` puts the same one on any object. Making an error only notes its frames, one tuple each; the text is made on the first read, when the header (`name: message`, as `Error.prototype.toString`) is computed and may run getters. `Error.stackTraceLimit` (10) bounds the frames; a value that is not a number, or deleting it, makes `stack` `undefined`, and 0 leaves the header. The setter keeps the accessor and stores the value.
+
+Differences from Node 26.15.0:
+
+- No `Error.prepareStackTrace` and no CallSite objects.
+- No frames of built-ins (`at Array.map (<anonymous>)`, `at gen.next (<anonymous>)`), no `at async f` frames of awaiting async functions, no `[as name]`, and `eval` and `Function` code is named by its script URL without `eval at ...`.
+- V8 infers a name for a function from what it is assigned to (`Foo.prototype.run = function () {}` gives `at Foo.run`); here it is `at Foo.<anonymous>`.
+- A class without a constructor of its own has the place `(<anonymous>)`.
+- The message of an error the engine throws is this engine's wording.
+
 ## Current state
 
 Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.
