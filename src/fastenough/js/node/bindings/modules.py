@@ -93,6 +93,10 @@ def create(runtime: Runtime) -> js.Object:
         ready = runtime.precompiled.pop((filename, source), None)
         if ready is not None:
             return ready
+        if format_ == "module":  # ``_compile`` called with the text of one
+            path = os.path.join(runtime.cwd, filename)
+            runtime.esm_loader.add_source(path, source)
+            return js.Null
         body = "//" + source[2:] if source.startswith("#!") else source
         try:
             return runtime.compile_function(

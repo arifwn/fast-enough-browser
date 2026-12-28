@@ -351,6 +351,12 @@ class EsmLoader:
             self.runtime.remember_syntax_error(error)
             raise error from None
 
+    def add_source(self, path: str, source: str) -> None:
+        """``source`` as the ES module of ``path``, unless there is one."""
+        url = file_url(path)
+        if url not in self._modules:
+            self._modules[url] = self.compile(url, source), "module"
+
     def detect_required(self, path: str, source: str, failure: js.ThrownError) -> bool:
         """Whether ``require`` of ``path``, which failed to parse as CommonJS,
         loads it as an ES module; the module is then in the module map. As

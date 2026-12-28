@@ -306,10 +306,6 @@ function makeRequireFunction(module) {
 
 // `format` is "commonjs", "module", or nothing: then the syntax decides.
 Module.prototype._compile = function _compile(content, filename, format) {
-  if (format === 'module') {
-    requireESModule(this, filename);
-    return undefined;
-  }
   const compiled = binding.compile(content, filename, format || '',
                                    this === mainModule);
   if (compiled === null) {

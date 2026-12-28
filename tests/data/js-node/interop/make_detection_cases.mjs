@@ -136,6 +136,15 @@ const cases = {
       'console.log(m.exports);',
     ],
   },
+  '_compile as a module': {
+    'package.json': P,
+    'main.js': [
+      "const Module = require('node:module');",
+      'const m = new Module(__filename, module);',
+      "m._compile('export default 9', __filename, 'module');",
+      'console.log(m.exports);',
+    ],
+  },
 };
 
 const results = [];

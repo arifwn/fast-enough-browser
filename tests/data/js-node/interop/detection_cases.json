@@ -648,5 +648,21 @@
   },
   "stdout": "[Module: null prototype] { __esModule: true, default: 4 }\n",
   "stderr": ""
+ },
+ {
+  "name": "_compile as a module",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const Module = require('node:module');",
+    "const m = new Module(__filename, module);",
+    "m._compile('export default 9', __filename, 'module');",
+    "console.log(m.exports);"
+   ]
+  },
+  "stdout": "[Module: null prototype] { __esModule: true, default: 9 }\n",
+  "stderr": ""
  }
 ]
