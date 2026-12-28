@@ -138,8 +138,6 @@ class Case:
         host = self.features & HOST_FEATURES
         if host:
             return "host " + min(host)
-        if "detachArrayBuffer.js" in self.includes:
-            return "host detachArrayBuffer"  # js.api has no ArrayBuffer yet
         return None
 
 
@@ -477,6 +475,8 @@ def _install_host(agent: Any, realm: Any, output: list[str]) -> None:
 
 
 def _make_262(agent: Any, realm: Any) -> Any:
+    from fastenough.js.api import errors
+
     host = realm.global_object.get("Object").construct()
 
     def create_realm() -> Any:
@@ -487,7 +487,17 @@ def _make_262(agent: Any, realm: Any) -> Any:
     def eval_script(source: Any) -> Any:
         return realm.evaluate_script(str(source))
 
+    def detach_array_buffer(buffer: Any = None) -> None:
+        try:
+            realm.detach_array_buffer(buffer)
+        except TypeError:
+            raise errors.TypeError("not an ArrayBuffer") from None
+
     host.set("createRealm", realm.host_function(create_realm, "createRealm", 0))
+    host.set(
+        "detachArrayBuffer",
+        realm.host_function(detach_array_buffer, "detachArrayBuffer", 1),
+    )
     host.set("evalScript", realm.host_function(eval_script, "evalScript", 1))
     host.set("global", realm.global_object)
     return host

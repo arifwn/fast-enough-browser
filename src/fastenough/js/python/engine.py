@@ -380,6 +380,70 @@ class _HostRealm:
 
     # Binary data (JS round 3 wave 2, js-typed-arrays step): add below, never above.
 
+    def create_array_buffer(
+        self, data: Any = b"", *, max_byte_length: int | None = None
+    ) -> api_values.Object:
+        from .runtime.buffers import allocate_array_buffer
+
+        content = memoryview(data).tobytes()
+        if max_byte_length is not None and len(content) > max_byte_length:
+            raise ValueError("data is longer than max_byte_length")
+        realm = self._realm
+        prototype = realm.intrinsics["%ArrayBuffer.prototype%"]
+        try:
+            buffer = allocate_array_buffer(
+                realm, prototype, len(content), max_byte_length, charge=False
+            )
+        except JSThrow as thrown:
+            raise realm.agent.thrown_exception(realm, thrown.value) from None
+        buffer.view[: len(content)] = content
+        return ObjectHandle(buffer, realm)
+
+    def _binary(self, handle: api_values.Object) -> Any:
+        if (
+            not isinstance(handle, ObjectHandle)
+            or handle._realm.agent is not self._realm.agent
+        ):
+            raise TypeError("not an object of this agent")
+        return handle._object
+
+    def _array_buffer(self, handle: api_values.Object) -> Any:
+        from .runtime.buffers import ArrayBufferObject
+
+        buffer = self._binary(handle)
+        if not isinstance(buffer, ArrayBufferObject):
+            raise TypeError("not an ArrayBuffer")
+        return buffer
+
+    def buffer_view(self, value: api_values.Object) -> memoryview:
+        from .runtime.buffers import ArrayBufferObject, DataViewObject
+        from .runtime.typed_arrays import TypedArrayObject
+
+        obj = self._binary(value)
+        if isinstance(obj, ArrayBufferObject):
+            buffer, start, length = obj, 0, obj.byte_length
+        elif isinstance(obj, TypedArrayObject):
+            buffer, start = obj.buffer, obj.byte_offset
+            count = obj.length()
+            length = None if count is None else count * obj.element.size
+        elif isinstance(obj, DataViewObject):
+            buffer, start, length = obj.buffer, obj.byte_offset, obj.length()
+        else:
+            raise TypeError("not an ArrayBuffer, typed array or DataView")
+        if buffer.view is None or length is None:
+            raise TypeError("the ArrayBuffer is detached or out of bounds")
+        return buffer.view[start : start + length]
+
+    def detach_array_buffer(self, buffer: api_values.Object) -> None:
+        from .runtime.buffers import detach_array_buffer
+
+        obj = self._array_buffer(buffer)
+        if obj.data is not None:
+            detach_array_buffer(obj)
+
+    def is_detached_buffer(self, buffer: api_values.Object) -> bool:
+        return self._array_buffer(buffer).data is None
+
 
 def _thrown_value(error: errors.ThrowError, realm: Realm) -> Any:
     """The value a host function's ``ThrowError`` throws."""

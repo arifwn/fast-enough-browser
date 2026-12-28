@@ -30,6 +30,7 @@ from fastenough.js.python.runtime.buffers import (
 )
 from fastenough.js.python.runtime.descriptors import PropertyDescriptor
 from fastenough.js.python.runtime.errors import throw_range_error, throw_type_error
+from fastenough.js.python.runtime.exotics import ArrayObject
 from fastenough.js.python.runtime.functions import (
     active_function,
     arg,
@@ -42,7 +43,7 @@ from fastenough.js.python.runtime.symbols import ITERATOR, SPECIES, TO_STRING_TA
 from fastenough.js.python.runtime.typed_arrays import MAX_KEYS, TypedArrayObject
 
 from ._install import constructor, getter, method
-from .array import ArrayIterator, _merge_sort
+from .array import ArrayIterator, _merge_sort, iterator_next
 from .array_buffer import clamped_index
 
 #: The elements handled between two charges of bulk work.
@@ -246,13 +247,47 @@ def _iterate(source: Any, iterator_method: Any) -> Any:
     return values
 
 
+def _array_elements(source: Any, iterator_method: Any) -> list[Any] | None:
+    """What iterating ``source`` gives, read at once, where no script can tell:
+    a dense Array of data properties and the built-in iterator. ``None``
+    otherwise.
+    """
+    if type(source) is not ArrayObject:
+        return None
+    intrinsics = current_realm().intrinsics
+    if iterator_method is not intrinsics["%Array.prototype.values%"]:
+        return None
+    next_method = intrinsics["%ArrayIteratorPrototype%"].properties.get("next")
+    if getattr(getattr(next_method, "value", None), "behaviour", None) is not (
+        iterator_next
+    ):
+        return None
+    properties = source.properties
+    length = int(properties["length"].value)
+    if length > min(len(properties), MAX_KEYS):
+        return None
+    values = []
+    for low, high in _chunks(0, length):
+        for k in range(low, high):
+            prop = properties.get(str(k))
+            if prop is None or prop.value is None:
+                return None
+            values.append(prop.value)
+    return values
+
+
 def _from_elements(ta: TypedArrayObject, source: Any) -> Any:
     """``InitializeTypedArrayFromElements``."""
     iterator_method = yield operations.get_method(source, ITERATOR)
     if iterator_method is not Undefined:
-        values = yield _iterate(source, iterator_method)
+        values = _array_elements(source, iterator_method)
+        if values is None:
+            values = yield _iterate(source, iterator_method)
         length = len(values)
         _allocate_buffer(ta, length)
+        if ta.element.content == "number" and all(type(v) is float for v in values):
+            _write(ta, 0, values)  # no conversion runs JS
+            return
     else:
         values = None
         length = yield operations.length_of_array_like(source)

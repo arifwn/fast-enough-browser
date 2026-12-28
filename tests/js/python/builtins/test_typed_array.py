@@ -426,3 +426,38 @@ def test_interrupt_stops_work_over_a_large_array():
     realm.global_object.set("stop", stop)
     with pytest.raises(js.Terminated):
         realm.evaluate_script(BIG + "stop(); a.fill(1); a.fill(2)")
+
+
+# An Array source is read at once where no script can tell, and only there.
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("new Uint8Array([1, , 3]).join()", "1,0,3"),
+        ("Array.prototype[1] = 7; new Uint8Array([1, , 3]).join()", "1,7,3"),
+        (
+            (
+                "const a = [1, 2]; a[Symbol.iterator] = function* () { yield 9 };"
+                "new Uint8Array(a).join()"
+            ),
+            "9",
+        ),
+        (
+            (
+                "const next = [][Symbol.iterator]().__proto__.next;"
+                "let n = 0; [][Symbol.iterator]().__proto__.next = function () {"
+                "  return n++ ? {done: true} : {value: 5, done: false} };"
+                "new Uint8Array([1, 2]).join()"
+            ),
+            "5",
+        ),
+        (
+            (
+                "const a = [{valueOf() { a.length = 0; return 1 }}, 2];"
+                "new Uint8Array(a).join()"
+            ),
+            "1,2",
+        ),
+    ],
+)
+def test_construction_from_an_array(source, expected):
+    assert evaluate(source) == expected
