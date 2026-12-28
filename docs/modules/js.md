@@ -91,9 +91,11 @@ Values: `undefined` is `js.Undefined` (and a Python `None` going in, so a host f
 
 Evaluating a node is described under "Evaluation". Anything that may run JS is a generator that the driver loop runs (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS. The contract in full is the docstring of `js/python/interpreter/driver.py`:
 
-- **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators, and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
+- **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators (and the two requests under "Suspending" below), and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
 - **Throwing** is the exception `JSThrow`. A JS `catch` or `finally` is `except JSThrow` that records the completion, followed by ordinary code; never a Python `finally`, and never catch `BaseException`. Python `finally` is only for bookkeeping that must run on termination too.
 - **A step** is one resumption of a generator. The budget, `interrupt()`, progress reports and the trace hook are checked there, so every loop that can run long must yield in each turn.
+- **Suspending.** `sent = yield Suspend(value)` suspends a slice of the stack, which `run_slice` runs again (see "Generators"). A frame that can be inside a slice must never change agent state (contexts, call depth, the microtask queue) in a Python `finally`: a dropped slice is closed by the garbage collector in the middle of whatever else is running.
+- **`return` can arrive inside an expression.** `generator.return()` raises `GeneratorReturn` at the `yield`. Code that cleans up in `except JSThrow` around something that can `yield` (closing an iterator, say) must handle it too.
 - **Current realm.** Operations take no realm; `raise throw_type_error("...")` and `to_object` use that of the running execution context.
 
 A built-in is called as `behaviour(this, args, new_target)` with `args` a list (`arg(args, i)` is `undefined` when missing):
@@ -178,28 +180,48 @@ Environment records, private names and the arguments objects are in `js.python.r
 | `language/white-space` | 134 | 0 | 0 | 0 |
 | `all` | 53814 | 7693 | 17280 | 15284 |
 
-## Modules
+## Generators
 
-ES2025 modules, with import attributes and JSON modules. Top-level `await` and `import()` are wave 2's: a module whose own code has an `await` (`[[HasTLA]]`) raises `NotImplementedError("async functions")` when it is evaluated, and `import()` raises `NotImplementedError("modules")`.
+`interpreter/generators.py` has the generator object, `next`/`throw`/`return` and the evaluators of `yield` and `yield*`; `builtins/generator.py` has `%GeneratorFunction%` and `%GeneratorPrototype%`.
 
-| File | What it holds |
-| --- | --- |
-| `runtime/modules.py` | Module, Cyclic Module and Synthetic Module Records, the module environment, loading, `Link`, `Evaluate`, `ResolveExport`, `GetExportedNames` |
-| `runtime/namespace.py` | the module namespace exotic object |
-| `interpreter/modules.py` | the Source Text Module Record (`ParseModule`, `InitializeEnvironment`, `ExecuteModule`), `ParseJSONModule`, `import.meta`, the `import` and `export` declarations |
-| `api_modules.py` | the `js.api` handles and the adapter from `HostHooks` |
+**Suspension.** A generator's body runs as a *slice* of the driver's stack. `run_slice(frames, value, error)` (in `driver.py`) yields a `Resume` request, which puts the frames on the stack and sends or throws into the top one. A `yield` evaluator yields `Suspend(result_object)`; the driver finds the nearest `run_slice` frame below, moves everything above it into `Suspend.frames`, and `run_slice` returns the `Suspend`. The frames are ordinary Python generators kept on the generator object, so any later run of the agent can resume them: a nested one from a host function, a microtask checkpoint, or `next` called from Python. Both requests are handled only when what was yielded is not a generator, so plain calls cost what they did.
 
-**Records.** A source text record holds its requests (specifier and attributes, without repeats), import entries and the three kinds of export entry, and `cx.script` in its code is a `ModuleScript`, a `ScriptRecord` with the module, so stack frames, template objects and `import.meta` work as for scripts. A synthetic record has its environment from the start, so a host may set its exports at any time, and runs its evaluation steps once and keeps the result.
+**Execution contexts.** A generator function's call instantiates the parameters, makes the object and keeps the call's execution context on it. `next` pushes that context again (with the call-depth check) and pops it when the slice suspends or finishes, from a frame below the slice. Nothing in a suspended slice holds agent state. A `RangeError` from the depth check leaves the generator suspended.
 
-**Imports are live** because an import binding is a `Binding` whose `value` reads the exporter's binding (`ImportBinding`), looked up on each read since in a cycle the exporter's environment does not exist yet when the import is made. The evaluator reads `binding.value` as for any declarative binding, and the binding is not mutable, so assigning is a `TypeError`.
+**Abandoned generators.** A suspended generator that nothing refers to is collected at any moment, and Python closes its frames, running their Python `finally` blocks. Those only restore the environments of the generator's own context (the rule under "Writing engine code"), and JS `finally` blocks never run. A collected `yield*` chain is closed one generator after another (`GeneratorObject.__del__` queues the slices), since closing each inside the one before would overflow Python's stack.
 
-**Loading** is the specification's `LoadRequestedModules` with a plain completion callback where it has a promise (`js.api` makes the promise). `InnerModuleLoading` keeps a stack of frames of its own, so a host that finishes a load at once only pushes a frame, in the specification's depth-first order, and a host may finish later, in any order. A referrer asks once for each request (its `[[LoadedModules]]`); giving the same module for the same specifier from different referrers is the host's module map. An import attribute the host does not list is a `SyntaxError`.
+**`return(v)` and `throw(e)`.** `throw` throws `JSThrow` into the frame that yielded. `return` throws `GeneratorReturn`, which is not a `JSThrow`: JS `catch` does not see it, and it passes up through the expression evaluators. The `try` statement and `for-of` turn it into the `return` completion it stands for, so that a `finally` can override it (by returning, throwing, `break`, `continue`, or by yielding, after which `return()` gives `{done: false}`) and iterators are closed with a normal completion (an error of the iterator's `return` replaces the generator's). Array patterns close their iterator the same way; `yield*` passes it to the inner iterator. The body's bottom frame turns it into the return value.
 
-**Nothing recurses on a module graph**: linking, evaluation, `ResolveExport` and `GetExportedNames` each have a stack, and count against the step budget. `ResolveExport` remembers the results reached through local and indirect entries only (which no cycle can change), so a chain of re-exports is walked once. A chain of `export *` is still walked for each name asked through it.
+**What `await` will use** (the next step: async functions, async generators, top-level `await`). The same slices and requests. An async function's body is a slice that is started at once; `await` calls `PromiseResolve` and `PerformPromiseThen` with two reactions that run the slice again, sending the value or throwing `JSThrow(reason)`, and then yields a `Suspend` (a subclass, so that an async generator's resumer can tell `await` from `yield`). A module with top-level `await` is a slice in the same way. The reactions run as jobs, in a later run of the driver, which the slices allow. `yield*` and `for-of` will need their async forms (`Await` of each inner result, `AsyncIteratorClose`), and `return` in an async generator awaits its value before it unwinds.
 
-**Evaluation** is `InnerModuleEvaluation` with the spec's fields for asynchronous evaluation (`[[AsyncEvaluationOrder]]`, `[[PendingAsyncDependencies]]`, `[[AsyncParentModules]]`, `[[CycleRoot]]`), and the steps that need no `await`. Wave 2 adds `ExecuteAsyncModule` and its callbacks where `_inner_module_evaluation` now raises, `execute_module` for a module with `await`, and `import()`, which needs a promise from `load_requested_modules`. An `Evaluate` run from inside another (a host's synthetic module doing what `require()` of an ES module does) gets a JS `Error` if it reaches a module the outer one is still evaluating. A `NotImplementedError` or a termination is not a rejection: the modules on the stack are left failed with an `Error`.
+**Limits.** Each level of a `yield*` chain uses two entries of `Limits.call_depth` (the built-in `next` and the generator), so under the default of 10,000 a chain of about 5,000 gives a `RangeError`, about where V8's stack ends too. Each `next` on such a chain runs down the whole chain.
 
-**The API** (`js.api.modules`, [api.md](../api.md#fastenoughjs)). `compile_module`, `create_json_module` and `create_synthetic_module` give a `Module`; `load`, `link` and `evaluate` are separate steps. The evaluation promise has no host API yet, so `status`, `error` and `load_error` tell how it went. A rejection nobody handles reaches `promise_rejection_tracker` as any other does. The host resolves with `load_imported_module(referrer, specifier, attributes, host_value, finish)` (`js/api/hooks.py`). For `js.node` (ADR 0042): its built-in modules are synthetic modules whose exports it may set again later, a CommonJS file imported with `import` is a synthetic module whose evaluation runs the file and sets `default` and the names its scan found, `.json` is `create_json_module`, ES files are `compile_module`, `import.meta.url`, `dirname` and `filename` come from `get_import_meta_properties`, and `require()` of an ES module is `load`, `link` and `evaluate` in one go with a hook that finishes at once.
+**test262** (commit `3bdf15a6`, scenarios). Everything that fails or is unsupported in the directories of generators needs async functions, promises, typed arrays, `ArrayBuffer` or `DataView`.
+
+| Directory under `test/` | pass | fail | unsupported | skip |
+| --- | --- | --- | --- | --- |
+| `language/statements/generators` | 518 | 0 | 0 | 0 |
+| `language/expressions/generators` | 554 | 0 | 0 | 0 |
+| `language/expressions/yield` | 123 | 0 | 0 | 0 |
+| `built-ins/GeneratorPrototype` | 122 | 0 | 0 | 0 |
+| `built-ins/GeneratorFunction` | 44 | 0 | 2 | 0 |
+| `language/statements/for-of` | 1380 | 46 | 0 | 18 |
+| `language/expressions/object/method-definition` | 391 | 4 | 194 | 0 |
+| `language/statements/class` | 6431 | 62 | 2302 | 35 |
+| `language/expressions/class` | 5831 | 44 | 2290 | 26 |
+
+All of `test/language` with generators: 32,552 pass, 226 fail, 10,266 unsupported, 1,971 skipped, with no failure that the expected failures of round 2 did not already list, and 6,153 of those entries now passing. Unsupported are async functions (9,819) and modules (447). The failures are `Promise`, typed arrays, `ArrayBuffer`, `DataView`, proper tail calls and V8's `.caller`.
+
+In the other directories of `test/language` nothing changed since round 2; in these, with fail counts as before:
+
+| Directory under `test/language` | pass | unsupported |
+| --- | --- | --- |
+| `arguments-object` | 228 → 338 | 230 → 120 |
+| `computed-property-names` | 86 → 96 | 10 → 0 |
+| `eval-code` | 306 → 354 | 144 → 96 |
+| `expressions` | 12644 → 15786 | 8011 → 4869 |
+| `rest-parameters` | 34 → 36 | 8 → 6 |
+| `statements` | 9685 → 12526 | 8010 → 5169 |
 
 ## The parser
 
@@ -263,6 +285,29 @@ Known gaps: `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the rev
 **Not there.** Async functions and `await` (wave 2). A job does not restore the active script or module (`HostEnqueuePromiseJob`), which only `import()` can see. `Promise.try` returns a promise that its callback returns, as the current specification and test262 do; Node v26.15.0 still wraps it.
 
 **Tests.** `tests/js/python/builtins/test_promise.py` holds reaction orders that Node v26.15.0 printed. test262 `built-ins/Promise` (commit `3bdf15a6`, scenarios): 1,288 pass, 0 fail, 0 unsupported, 178 skipped (the `await-dictionary` proposal).
+
+## Modules
+
+ES2025 modules, with import attributes and JSON modules. Top-level `await` and `import()` are wave 2's: a module whose own code has an `await` (`[[HasTLA]]`) raises `NotImplementedError("async functions")` when it is evaluated, and `import()` raises `NotImplementedError("modules")`.
+
+| File | What it holds |
+| --- | --- |
+| `runtime/modules.py` | Module, Cyclic Module and Synthetic Module Records, the module environment, loading, `Link`, `Evaluate`, `ResolveExport`, `GetExportedNames` |
+| `runtime/namespace.py` | the module namespace exotic object |
+| `interpreter/modules.py` | the Source Text Module Record (`ParseModule`, `InitializeEnvironment`, `ExecuteModule`), `ParseJSONModule`, `import.meta`, the `import` and `export` declarations |
+| `api_modules.py` | the `js.api` handles and the adapter from `HostHooks` |
+
+**Records.** A source text record holds its requests (specifier and attributes, without repeats), import entries and the three kinds of export entry, and `cx.script` in its code is a `ModuleScript`, a `ScriptRecord` with the module, so stack frames, template objects and `import.meta` work as for scripts. A synthetic record has its environment from the start, so a host may set its exports at any time, and runs its evaluation steps once and keeps the result.
+
+**Imports are live** because an import binding is a `Binding` whose `value` reads the exporter's binding (`ImportBinding`), looked up on each read since in a cycle the exporter's environment does not exist yet when the import is made. The evaluator reads `binding.value` as for any declarative binding, and the binding is not mutable, so assigning is a `TypeError`.
+
+**Loading** is the specification's `LoadRequestedModules` with a plain completion callback where it has a promise (`js.api` makes the promise). `InnerModuleLoading` keeps a stack of frames of its own, so a host that finishes a load at once only pushes a frame, in the specification's depth-first order, and a host may finish later, in any order. A referrer asks once for each request (its `[[LoadedModules]]`); giving the same module for the same specifier from different referrers is the host's module map. An import attribute the host does not list is a `SyntaxError`.
+
+**Nothing recurses on a module graph**: linking, evaluation, `ResolveExport` and `GetExportedNames` each have a stack, and count against the step budget. `ResolveExport` remembers the results reached through local and indirect entries only (which no cycle can change), so a chain of re-exports is walked once. A chain of `export *` is still walked for each name asked through it.
+
+**Evaluation** is `InnerModuleEvaluation` with the spec's fields for asynchronous evaluation (`[[AsyncEvaluationOrder]]`, `[[PendingAsyncDependencies]]`, `[[AsyncParentModules]]`, `[[CycleRoot]]`), and the steps that need no `await`. Wave 2 adds `ExecuteAsyncModule` and its callbacks where `_inner_module_evaluation` now raises, `execute_module` for a module with `await`, and `import()`, which needs a promise from `load_requested_modules`. An `Evaluate` run from inside another (a host's synthetic module doing what `require()` of an ES module does) gets a JS `Error` if it reaches a module the outer one is still evaluating. A `NotImplementedError` or a termination is not a rejection: the modules on the stack are left failed with an `Error`.
+
+**The API** (`js.api.modules`, [api.md](../api.md#fastenoughjs)). `compile_module`, `create_json_module` and `create_synthetic_module` give a `Module`; `load`, `link` and `evaluate` are separate steps. The evaluation promise has no host API yet, so `status`, `error` and `load_error` tell how it went. A rejection nobody handles reaches `promise_rejection_tracker` as any other does. The host resolves with `load_imported_module(referrer, specifier, attributes, host_value, finish)` (`js/api/hooks.py`). For `js.node` (ADR 0042): its built-in modules are synthetic modules whose exports it may set again later, a CommonJS file imported with `import` is a synthetic module whose evaluation runs the file and sets `default` and the names its scan found, `.json` is `create_json_module`, ES files are `compile_module`, `import.meta.url`, `dirname` and `filename` come from `get_import_meta_properties`, and `require()` of an ES module is `load`, `link` and `evaluate` in one go with a hook that finishes at once.
 
 ## Security rules
 

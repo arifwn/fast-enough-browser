@@ -11,7 +11,9 @@ from fastenough.js.python.interpreter.core import ScriptRecord
 from fastenough.js.python.interpreter.functions import (
     ESConstructor,
     ESFunction,
+    ESGeneratorFunction,
     make_constructor,
+    make_generator_prototype,
 )
 from fastenough.js.python.interpreter.static import function_info
 from fastenough.js.python.parser.errors import JSSyntaxError
@@ -36,7 +38,17 @@ from ._install import constructor, method
 
 
 def function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
-    """``sec-function-p1-p2-pn-body``, ``CreateDynamicFunction``."""
+    """``sec-function-p1-p2-pn-body``."""
+    return _create_dynamic_function(args, new_target, False)
+
+
+def generator_function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
+    """``sec-generatorfunction``."""
+    return _create_dynamic_function(args, new_target, True)
+
+
+def _create_dynamic_function(args: list[Any], new_target: Any, generator: bool) -> Any:
+    """``CreateDynamicFunction`` (``sec-createdynamicfunction``)."""
     realm = current_realm()
     texts = []
     for value in args:
@@ -46,18 +58,24 @@ def function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
     check_string_length(len(parameters) + len(body))
     realm.agent.charge(1 + (len(parameters) + len(body)) // 64)
     try:
-        source, node = parse_dynamic_function(parameters, body)
+        source, node = parse_dynamic_function(parameters, body, generator=generator)
     except JSSyntaxError as error:
         raise throw_syntax_error(error.message) from None
+    name = "%GeneratorFunction%" if generator else "%Function%"
     if new_target is Undefined:
-        new_target = realm.intrinsics["%Function%"]
-    prototype = yield get_prototype_from_constructor(new_target, "%Function.prototype%")
+        new_target = realm.intrinsics[name]
+    fallback = "%GeneratorFunction.prototype%" if generator else "%Function.prototype%"
+    prototype = yield get_prototype_from_constructor(new_target, fallback)
     cx = SimpleNamespace(realm=realm, script=ScriptRecord(realm, source, ""))
     env = realm.intrinsics["%GlobalEnv%"]
-    function = ESConstructor(prototype, node, cx, env, None)
+    kind = ESGeneratorFunction if generator else ESConstructor
+    function = kind(prototype, node, cx, env, None)
     set_function_length(function, function_info(node).length)
     set_function_name(function, "anonymous")
-    make_constructor(function)
+    if generator:
+        make_generator_prototype(function)
+    else:
+        make_constructor(function)
     return function
 
 

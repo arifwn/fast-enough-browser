@@ -16,7 +16,7 @@ from typing import Any
 from fastenough.js.api.values import Null, Undefined
 from fastenough.js.python.parser import nodes
 from fastenough.js.python.runtime import conversions, operations
-from fastenough.js.python.runtime.completion import JSThrow
+from fastenough.js.python.runtime.completion import GeneratorReturn, JSThrow
 from fastenough.js.python.runtime.errors import throw_range_error, throw_type_error
 from fastenough.js.python.runtime.objects import JSObject
 
@@ -118,15 +118,19 @@ def _object_pattern(pattern: Any, value: Any, cx: Any, env: Any) -> Any:
 
 def _array_pattern(pattern: Any, value: Any, cx: Any, env: Any) -> Any:
     record = yield operations.get_iterator(value)
-    thrown = None
+    thrown = returning = None
     try:
         yield _array_elements(pattern.elements, record, cx, env)
     except JSThrow as error:
         thrown = error
+    except GeneratorReturn as signal:  # ``return`` through a ``yield``
+        returning = signal
     if not record.done:
         yield operations.iterator_close(record, thrown)
     if thrown is not None:
         raise thrown
+    if returning is not None:
+        raise returning
 
 
 def _array_elements(elements: list[Any], record: Any, cx: Any, env: Any) -> Any:

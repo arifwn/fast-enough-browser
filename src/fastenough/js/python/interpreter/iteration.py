@@ -8,7 +8,7 @@ from typing import Any
 from fastenough.js.api.values import Null, Undefined
 from fastenough.js.python.parser import nodes
 from fastenough.js.python.runtime import conversions, operations
-from fastenough.js.python.runtime.completion import JSThrow
+from fastenough.js.python.runtime.completion import GeneratorReturn, JSThrow
 from fastenough.js.python.runtime.descriptors import PropertyDescriptor
 from fastenough.js.python.runtime.environments import DeclarativeEnvironment
 from fastenough.js.python.runtime.errors import throw_range_error, throw_type_error
@@ -16,7 +16,7 @@ from fastenough.js.python.runtime.exotics import ArrayObject
 from fastenough.js.python.runtime.objects import JSObject
 from fastenough.js.python.runtime.strings import check_string_length
 
-from .core import EVAL, Abrupt, evaluate
+from .core import EVAL, RETURN, Abrupt, evaluate
 from .expressions import describe, evaluate_callee, evaluate_named, reference_of
 from .patterns import bind, copy_data_properties
 from .references import put_binding, resolve
@@ -146,6 +146,8 @@ def for_in_of(node: Any, cx: Any, labels: frozenset[str]) -> Any:
                 result = yield result
         except JSThrow as error:
             thrown = error
+        except GeneratorReturn as signal:  # ``return`` through a ``yield``
+            result = Abrupt(RETURN, signal.value)
         cx.lexical_environment = outer
         if thrown is not None:
             if of:
