@@ -135,14 +135,17 @@ def buffer_getter(this: Any, args: list[Any], new_target: Any) -> Any:
     return _require(this).buffer
 
 
+# Both give 0 for a view out of bounds, as the current draft and test262 have
+# it; ES2025 and V8 throw a TypeError.
+
+
 def byte_length(this: Any, args: list[Any], new_target: Any) -> Any:
-    return float(_view_length(_require(this)))
+    return float(_require(this).length() or 0)
 
 
 def byte_offset(this: Any, args: list[Any], new_target: Any) -> Any:
     view = _require(this)
-    _view_length(view)
-    return float(view.byte_offset)
+    return 0.0 if view.length() is None else float(view.byte_offset)
 
 
 def install(realm: Any) -> None:

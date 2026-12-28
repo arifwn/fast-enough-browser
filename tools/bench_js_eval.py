@@ -31,6 +31,13 @@ LOOPS = {
         "(function () { function* gen() { for (var i = 0; i < N; i++) yield i }"
         " var s = 0; for (const x of gen()) s += x })()"
     ),
+    # An iteration is one element of 100,000, written once and read once.
+    "typed array, per element": (
+        "(function () { for (var r = 0; r < N / 100000; r++) {"
+        " const a = new Float64Array(100000); let s = 0;"
+        " for (let i = 0; i < a.length; i++) a[i] = i;"
+        " for (let i = 0; i < a.length; i++) s += a[i] } })()"
+    ),
 }
 
 

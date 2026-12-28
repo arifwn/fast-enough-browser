@@ -12,6 +12,7 @@ each, so the step budget and ``interrupt()`` still reach it.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from typing import Any
 
@@ -26,6 +27,7 @@ from fastenough.js.python.runtime import (
 from fastenough.js.python.runtime.buffers import (
     ELEMENT_TYPES,
     ArrayBufferObject,
+    ElementType,
     allocate_array_buffer,
 )
 from fastenough.js.python.runtime.descriptors import PropertyDescriptor
@@ -90,6 +92,23 @@ def _values(ta: TypedArrayObject, start: int, end: int) -> list[Any]:
     for low, high in _chunks(start, end):
         values += ta.element.read_all(_bytes(ta, low, high))
     return values
+
+
+def _short(length: int, what: str) -> None:
+    """Refuse to make a Python object of each of too many elements."""
+    if length > MAX_KEYS:
+        raise throw_range_error(f"Typed array is too long to {what}")
+
+
+def _convert(
+    element: ElementType, data: memoryview, target: TypedArrayObject, start: int
+) -> None:
+    """Write the ``element`` values in ``data`` from ``target``'s element
+    ``start``, a chunk at a time.
+    """
+    size = element.size
+    for low, high in _chunks(0, len(data) // size):
+        _write(target, start + low, element.read_all(data[low * size : high * size]))
 
 
 def _write(ta: TypedArrayObject, start: int, values: list[Any]) -> None:
@@ -197,7 +216,7 @@ def _from_typed_array(ta: TypedArrayObject, source: TypedArrayObject) -> None:
             length * element.size,
         )
     else:
-        _write(ta, 0, _values(source, 0, length))
+        _convert(source.element, _bytes(source, 0, length), ta, 0)
 
 
 def _from_buffer(
@@ -505,6 +524,7 @@ def filter_(this: Any, args: list[Any], new_target: Any) -> Any:
         selected = yield operations.call(callback, arg(args, 1), [value, float(k), ta])
         if conversions.to_boolean(selected):
             kept.append(value)
+            _short(len(kept), "filter")
     result = yield _species_create(ta, [float(len(kept))])
     for n, value in enumerate(kept):
         yield result.set_element(float(n), value)
@@ -610,10 +630,8 @@ def last_index_of(this: Any, args: list[Any], new_target: Any) -> Any:
         k = int(min(relative, length - 1))
     k = min(k, (ta.length() or 0) - 1)
     wanted = arg(args, 0)
-    for low in range(max(k - _CHUNK + 1, 0), -_CHUNK, -_CHUNK):
-        low = max(low, 0)
-        if k < 0:
-            break
+    while k >= 0:
+        low = max(k - _CHUNK + 1, 0)
         current_agent().charge((k + 1 - low) >> 6)
         found = ta.element.read_all(_bytes(ta, low, k + 1))
         for offset in range(len(found) - 1, -1, -1):
@@ -637,6 +655,7 @@ def join(this: Any, args: list[Any], new_target: Any) -> Any:
         "," if separator is Undefined else (yield conversions.to_string(separator))
     )
     check_string_length(max(length - 1, 0) * len(separator))
+    _short(length, "join")
     valid = min(length, ta.length() or 0)
     parts: list[str] = []
     size = 0
@@ -652,6 +671,7 @@ def join(this: Any, args: list[Any], new_target: Any) -> Any:
 
 def to_locale_string(this: Any, args: list[Any], new_target: Any) -> Any:
     ta, length = _validate(this)
+    _short(length, "join")
     parts: list[str] = []
     size = 0
     for k in range(length):
@@ -749,12 +769,7 @@ def _set_from_typed_array(
     if element is source.element:
         _copy_bytes(_bytes(target, start, start + length), 0, view, 0, len(data))
     else:
-        values_: list[Any] = []
-        step = source.element.size * _CHUNK
-        for low in range(0, len(data), step):
-            current_agent().charge(_CHUNK >> 6)
-            values_ += source.element.read_all(view[low : low + step])
-        _write(target, start, values_)
+        _convert(source.element, view, target, start)
 
 
 def set_(this: Any, args: list[Any], new_target: Any) -> Any:
@@ -791,7 +806,13 @@ def slice_(this: Any, args: list[Any], new_target: Any) -> Any:
     count = max(final - start, 0)
     element = ta.element
     if element is not result.element:
-        _write(result, 0, _values(ta, start, final))
+        if result.buffer is not ta.buffer:
+            _convert(element, _bytes(ta, start, final), result, 0)
+            return result
+        # One at a time: each write may change what is read next.
+        for low, high in _chunks(0, count):
+            for n in range(low, high):
+                result.store(n, ta.element_at(start + n))
         return result
     size = element.size
     source = ta.byte_offset + start * size
@@ -815,13 +836,19 @@ def slice_(this: Any, args: list[Any], new_target: Any) -> Any:
     return result
 
 
-def _sort_key(value: float) -> tuple[bool, float, float]:
+def _sort_numbers(items: list[float]) -> list[float]:
     """``CompareTypedArrayElements`` without a comparator: -0 before +0, NaN
     last.
     """
-    if math.isnan(value):
-        return True, 0.0, 0.0
-    return False, value, math.copysign(1.0, value)
+    nans: list[float] = []
+    if any(map(math.isnan, items)):
+        nans = [value for value in items if math.isnan(value)]
+        items = [value for value in items if not math.isnan(value)]
+    items.sort()
+    low, high = bisect_left(items, 0.0), bisect_right(items, 0.0)
+    negative = sum(math.copysign(1.0, items[k]) < 0 for k in range(low, high))
+    items[low:high] = [-0.0] * negative + [0.0] * (high - low - negative)
+    return items + nans
 
 
 def _sorted(ta: TypedArrayObject, length: int, comparator: Any) -> Any:
@@ -830,7 +857,9 @@ def _sorted(ta: TypedArrayObject, length: int, comparator: Any) -> Any:
         return (yield _merge_sort(items, comparator))
     # Nothing can see the comparisons.
     current_agent().charge(length >> 3)
-    items.sort(key=None if ta.element.content == "bigint" else _sort_key)
+    if ta.element.content == "number":
+        return _sort_numbers(items)
+    items.sort()
     return items
 
 
@@ -844,6 +873,7 @@ def _comparator(args: list[Any]) -> Any:
 def sort(this: Any, args: list[Any], new_target: Any) -> Any:
     comparator = _comparator(args)
     ta, length = _validate(this)
+    _short(length, "sort")
     items = yield _sorted(ta, length, comparator)
     # A comparator may have detached or shrunk the buffer.
     _write(ta, 0, items[: ta.length() or 0])
@@ -853,6 +883,7 @@ def sort(this: Any, args: list[Any], new_target: Any) -> Any:
 def to_sorted(this: Any, args: list[Any], new_target: Any) -> Any:
     comparator = _comparator(args)
     ta, length = _validate(this)
+    _short(length, "sort")
     result = yield _create_same_type(ta, length)
     items = yield _sorted(ta, length, comparator)
     _write(result, 0, items)

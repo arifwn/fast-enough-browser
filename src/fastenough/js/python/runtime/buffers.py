@@ -35,11 +35,13 @@ __all__ = [
     "ElementType",
     "allocate_array_buffer",
     "detach_array_buffer",
+    "reallocate_array_buffer",
 ]
 
 #: The bytes one agent's buffers may hold when ``Limits.memory`` is ``None``.
 MAX_BUFFER_MEMORY = 1 << 30
-_MASK64 = (1 << 64) - 1
+#: Bytes zeroed at a time.
+_BLOCK = 1 << 20
 
 #: The bytes each agent's live buffers hold, as a one-item list.
 _USED: WeakKeyDictionary[Any, list[int]] = WeakKeyDictionary()
@@ -88,7 +90,10 @@ class ArrayBufferObject(JSObject):
         old = self.byte_length
         # Both ways: a host's view can write into the part that is cut off.
         low, high = min(old, length), max(old, length)
-        view[low:high] = bytes(high - low)
+        zeros = memoryview(bytes(min(high - low, _BLOCK)))
+        for start in range(low, high, _BLOCK):
+            end = min(start + _BLOCK, high)
+            view[start:end] = zeros[: end - start]
         self.byte_length = length
 
 
@@ -111,6 +116,8 @@ def allocate_array_buffer(
         limit = MAX_BUFFER_MEMORY
     if used[0] + capacity > limit:
         if capacity <= limit:
+            if charge:
+                agent.charge(10_000)  # a full collection is not free
             gc.collect()  # dead buffers in cycles still count until collected
         if used[0] + capacity > limit:
             raise throw_range_error("Array buffer allocation failed", realm)
@@ -122,6 +129,32 @@ def allocate_array_buffer(
         raise throw_range_error("Array buffer allocation failed", realm) from None
     used[0] += capacity
     return ArrayBufferObject(prototype, data, length, max_length, used)
+
+
+def reallocate_array_buffer(
+    realm: Any,
+    buffer: ArrayBufferObject,
+    prototype: Any,
+    length: int,
+    max_length: int | None,
+) -> ArrayBufferObject:
+    """A new buffer that starts with ``buffer``'s bytes, and ``buffer``
+    detached. The old bytes stop counting against the limit first, so a
+    buffer of over half the limit can be transferred.
+    """
+    held, buffer._accounted = buffer._accounted, 0
+    buffer._used[0] -= held
+    new = None
+    try:
+        new = allocate_array_buffer(realm, prototype, length, max_length)
+    finally:  # bookkeeping: must run on termination too
+        if new is None:
+            buffer._accounted = held
+            buffer._used[0] += held
+    count = min(length, buffer.byte_length)
+    new.view[0:count] = buffer.view[0:count]
+    detach_array_buffer(buffer)
+    return new
 
 
 def detach_array_buffer(buffer: ArrayBufferObject) -> None:

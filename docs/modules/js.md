@@ -309,6 +309,47 @@ ES2025 modules, with import attributes and JSON modules. Top-level `await` and `
 
 **The API** (`js.api.modules`, [api.md](../api.md#fastenoughjs)). `compile_module`, `create_json_module` and `create_synthetic_module` give a `Module`; `load`, `link` and `evaluate` are separate steps. `realm.promise_state` and `promise_result` read the promises `load` and `evaluate` give, and `status`, `error` and `load_error` tell how it went too. A rejection nobody handles reaches `promise_rejection_tracker` as any other does. The host resolves with `load_imported_module(referrer, specifier, attributes, host_value, finish)` (`js/api/hooks.py`). For `js.node` (ADR 0042): its built-in modules are synthetic modules whose exports it may set again later, a CommonJS file imported with `import` is a synthetic module whose evaluation runs the file and sets `default` and the names its scan found, `.json` is `create_json_module`, ES files are `compile_module`, `import.meta.url`, `dirname` and `filename` come from `get_import_meta_properties`, and `require()` of an ES module is `load`, `link` and `evaluate` in one go with a hook that finishes at once.
 
+## Binary data
+
+`ArrayBuffer` (resizable buffers and `transfer` included), the twelve typed arrays and `DataView` are in `builtins/array_buffer.py`, `typed_array.py` and `data_view.py`; the buffer, the element types and the `DataView` object are `runtime/buffers.py`, the TypedArray exotic object `runtime/typed_arrays.py`. `SharedArrayBuffer` and `Atomics` wait for workers.
+
+**Memory.** A buffer's bytes are a `bytearray` that is never resized: a resizable buffer allocates `maxByteLength` bytes at once and keeps its length apart, since a `bytearray` with an exported `memoryview` cannot be resized. Growing and shrinking zero the bytes between the old and the new length, so what a host's view wrote into a cut-off part never comes back. Bulk writes go through a `memoryview` of the storage, where a wrong length raises instead of resizing it. The bytes of all of an agent's live buffers are bounded by `Limits.memory`, or by 1 GiB (`MAX_BUFFER_MEMORY`) without one; past it, allocating throws `RangeError: Array buffer allocation failed`. A detached or collected buffer gives its bytes back (one `gc.collect()` is tried first, for buffers in cycles). The bound is for buffer storage only, not for the objects around it.
+
+**Elements.** `struct` with an explicit byte order (`memoryview.cast` has no half floats on Python 3.11), little-endian for typed arrays on every platform. Integers are cut to their width and packed unsigned; a float past the format's largest finite value becomes an infinity. Reading gives a `float` or a `BigInt`.
+
+**The exotic object** treats a key as numeric when it is a canonical numeric string, with a shortcut for short runs of digits; a key that starts with no digit, `-`, `I` or `N` costs one test. Ordinary objects are not touched. `[[OwnPropertyKeys]]` of more than 2^24 elements is a `RangeError`, and so are `sort`, `toSorted`, `join`, `toLocaleString`, `filter` keeping that many and construction from that many iterated values: they make a Python object of each element.
+
+**Detach and resize while running.** No length is cached. `TypedArrayObject.length()` and `DataViewObject.length()` compute it from the buffer each time (`None` when out of bounds or detached), which is the specification's "with buffer witness record" taken then, and every element access checks its index again. A method keeps the length it read where the specification does and asks again where the specification takes a new record, after conversions and callbacks.
+
+**Work without JS** (`fill`, `indexOf`, `join`, `sort`, `set`, `slice`, `reverse`, the constructors) goes over the bytes in chunks of 4,096 elements and charges the agent for each, so the step budget and `interrupt()` reach it. The sort without a comparator is one Python `sort`, which cannot be stopped while it runs. Copies between element types convert 4,096 elements at a time, and `resize` and `ArrayBuffer.prototype.slice` are charged by the bytes they touch. An Array source whose elements no script can notice being read (dense, data properties, the built-in iterator) is read at once.
+
+**Where engines differ.** `DataView`'s `byteLength` and `byteOffset` give 0 for a view that is detached or out of bounds, as the current draft and test262 have it; ES2025 and V8 throw a `TypeError`.
+
+**Not wired:** ADR 0040's `HostResizeArrayBuffer` hook; a host cannot manage a resizable buffer's memory.
+
+**The API** (`js.api.Realm`, [api.md](../api.md#fastenoughjs)):
+
+- `create_array_buffer(data=b"", *, max_byte_length=None)` copies any bytes-like object into a new `ArrayBuffer`.
+- `buffer_view(value)` gives a writable `memoryview` of the bytes of an `ArrayBuffer`, or of what a typed array or `DataView` covers, without a copy.
+- `detach_array_buffer(buffer)` and `is_detached_buffer(buffer)`.
+
+A view covers what the object covered when it was asked for. After a resize, ask again. After a detach (`transfer` copies the bytes) the old view keeps the old storage, which neither JS nor the new buffer sees, so a view never aliases a buffer it was not taken from. A typed array over host bytes is made as a script makes it, `realm.global_object.get("Uint8Array").construct(buffer)`. `js.node`'s `Buffer` will be a `Uint8Array` subclass written in JS: the host passes `create_array_buffer(data)` to its constructor, and `fs.writeFileSync` and the like take `buffer_view(value)` back.
+
+**test262** (commit `3bdf15a6`, scenarios). All 5,368 scenarios that failed for want of typed arrays pass. `$262.detachArrayBuffer` runs the tests that include `detachArrayBuffer.js`, which were skipped before.
+
+| Directory under `test/` | pass | fail | timeout | unsupported | skip |
+| --- | --- | --- | --- | --- | --- |
+| `built-ins/ArrayBuffer` | 368 | 0 | 0 | 0 | 76 |
+| `built-ins/TypedArray` | 2854 | 0 | 6 | 0 | 30 |
+| `built-ins/TypedArrayConstructors` | 1334 | 0 | 0 | 0 | 120 |
+| `built-ins/DataView` | 1020 | 0 | 0 | 0 | 100 |
+| `built-ins/ArrayIteratorPrototype` | 48 | 0 | 0 | 0 | 0 |
+| `language` | 33078 | 36 | 0 | 10618 | 1283 |
+| `annexB` | 1228 | 0 | 0 | 1 | 124 |
+| `built-ins` without `RegExp/property-escapes` | 33490 | 21 | 24 | 322 | 12620 |
+
+Skipped are `SharedArrayBuffer`, `Atomics` and features after ES2025; unsupported are async functions and `import()`, which other steps of this round write. The six timeouts of this step are `TypedArray/prototype/copyWithin/coerced-values-*-detached*.js`: they build hundreds of 10,000-element arrays and pass with a larger step budget. The other failures and timeouts were expected before (tail calls, `.caller`, step limit).
+
 ## Security rules
 
 From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox, for every engine:

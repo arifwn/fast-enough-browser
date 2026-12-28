@@ -104,3 +104,20 @@ def test_the_memory_limit_bounds_the_buffers_together():
 def test_dropped_and_transferred_buffers_give_their_memory_back():
     drop = "for (let i = 0; i < 50; i++) new ArrayBuffer(100).transfer(); 'done'"
     assert evaluate(drop, memory=500) == "done"
+
+
+@pytest.mark.parametrize("method", ["transfer", "transferToFixedLength"])
+def test_a_buffer_of_over_half_the_limit_can_be_transferred(method):
+    script = f"new ArrayBuffer(300).{method}().{method}().byteLength"
+    assert evaluate(script, memory=500) == "300"
+
+
+def test_a_transfer_past_the_limit_leaves_the_buffer_counted():
+    script = (
+        "const a = new ArrayBuffer(300);"
+        "try { a.transfer(600) } catch (e) {}"
+        "const kept = [a.byteLength];"
+        "try { new ArrayBuffer(300) } catch (e) { kept.push(e.name) }"
+        "kept.join()"
+    )
+    assert evaluate(script, memory=500) == "300,RangeError"

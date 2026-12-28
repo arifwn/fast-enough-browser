@@ -14,13 +14,13 @@ from fastenough.js.python.runtime.buffers import (
     ArrayBufferObject,
     DataViewObject,
     allocate_array_buffer,
-    detach_array_buffer,
+    reallocate_array_buffer,
 )
 from fastenough.js.python.runtime.descriptors import PropertyDescriptor
 from fastenough.js.python.runtime.errors import throw_range_error, throw_type_error
 from fastenough.js.python.runtime.functions import arg
 from fastenough.js.python.runtime.objects import JSObject
-from fastenough.js.python.runtime.surrounding import current_realm
+from fastenough.js.python.runtime.surrounding import current_agent, current_realm
 from fastenough.js.python.runtime.symbols import SPECIES, TO_STRING_TAG
 from fastenough.js.python.runtime.typed_arrays import TypedArrayObject
 
@@ -98,6 +98,7 @@ def resize(this: Any, args: list[Any], new_target: Any) -> Any:
         raise throw_type_error("Cannot resize a detached ArrayBuffer")
     if length > buffer.max_byte_length:
         raise throw_range_error("Invalid length parameter")
+    current_agent().charge(abs(length - buffer.byte_length) >> 10)
     buffer.resize(length)
     return Undefined
 
@@ -128,6 +129,7 @@ def array_buffer_slice(this: Any, args: list[Any], new_target: Any) -> Any:
     current = buffer.byte_length
     if first < current:
         count = min(new_length, current - first)
+        current_agent().charge(count >> 10)
         new.view[0:count] = buffer.view[first : first + count]
     return new
 
@@ -156,11 +158,7 @@ def _copy_and_detach(this: Any, new_length: Any, preserve: bool) -> Any:
         raise throw_range_error("Invalid array buffer max length")
     realm = current_realm()
     prototype = realm.intrinsics["%ArrayBuffer.prototype%"]
-    new = allocate_array_buffer(realm, prototype, length, max_length)
-    count = min(length, buffer.byte_length)
-    new.view[0:count] = buffer.view[0:count]
-    detach_array_buffer(buffer)
-    return new
+    return reallocate_array_buffer(realm, buffer, prototype, length, max_length)
 
 
 def transfer(this: Any, args: list[Any], new_target: Any) -> Any:

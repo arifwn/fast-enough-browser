@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from fastenough.js.api.values import Undefined
+from fastenough.js.api.values import Null, Undefined
 
 from . import conversions
 from .buffers import ArrayBufferObject, ElementType
@@ -181,14 +181,29 @@ class TypedArrayObject(JSObject):
         number = numeric_key(key)
         if number is not None:
             index = self.index_of_key(number)
-            return Undefined if index is None else self.element_at(index)
+            if index is None:
+                return Undefined
+            element = self.element
+            return element.read(
+                self.buffer.view, self.byte_offset + index * element.size
+            )  # fmt: skip
+        # A shortcut for what a new typed array does not have itself, such as
+        # ``length``: straight to the prototype.
+        if key not in self.properties and self.prototype is not Null:
+            return (yield self.prototype.get(key, receiver))
         return (yield JSObject.get(self, key, receiver))
 
     def set(self, key: Any, value: Any, receiver: Any) -> Internal:
         number = numeric_key(key)
         if number is not None:
             if receiver is self:
-                yield self.set_element(number, value)
+                element = self.element
+                if type(value) is not float or element.content != "number":
+                    value = yield element.convert(value)
+                index = self.index_of_key(number)
+                if index is not None:
+                    start = self.byte_offset + index * element.size
+                    self.buffer.view[start : start + element.size] = element.pack(value)
                 return True
             if self.index_of_key(number) is None:
                 return True

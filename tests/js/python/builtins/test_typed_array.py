@@ -412,6 +412,10 @@ def test_ten_million_elements_are_filled_and_summed():
         BIG + "a.join()",
         BIG + "Object.keys(a)",
         "for (;;) new ArrayBuffer(1 << 24)",
+        (
+            "const b = new ArrayBuffer(0, {maxByteLength: 1 << 24});"
+            "for (;;) { b.resize(1 << 24); b.resize(0) }"
+        ),
     ],
 )
 def test_the_step_budget_stops_work_over_a_large_array(script):
@@ -461,3 +465,18 @@ def test_interrupt_stops_work_over_a_large_array():
 )
 def test_construction_from_an_array(source, expected):
     assert evaluate(source) == expected
+
+
+def test_slice_into_another_type_over_the_same_buffer_reads_what_it_wrote():
+    script = """
+    const a = new Uint8Array([1, 2, 3, 4]);
+    class Over extends Uint8Array {
+      static get [Symbol.species]() {
+        return function () { return new Int8Array(a.buffer, 1); };
+      }
+    }
+    a.constructor = Over;
+    a.slice(0, 3);
+    a.join()
+    """
+    assert evaluate(script) == "1,1,1,1"
