@@ -19,8 +19,10 @@ def run(*args, stdin=None):
 
 
 def test_e_and_console():
-    code = "console.log('a', 1, -0, 1.5, 10n, null, undefined, true); print(1, 'b')"
-    assert run("-e", code) == (0, "a 1 -0 1.5 10n null undefined true\n1\nb\n", "")
+    code = (
+        "console.log('a', 1, -0, 1.5, 10n, null, undefined, true); console.log(1, 'b')"
+    )
+    assert run("-e", code) == (0, "a 1 -0 1.5 10n null undefined true\n1 b\n", "")
 
 
 def test_console_error_writes_to_stderr():
@@ -32,10 +34,13 @@ def test_console_error_writes_to_stderr():
     [
         ("1 + 2", "3"),
         ("'text'", "text"),
-        ("[1, 'a', , [2, [3, [4]]]]", "[ 1, 'a', <1 empty item>, [ 2, [Array] ] ]"),
+        (
+            "[1, 'a', , [2, [3, [4]]]]",
+            "[ 1, 'a', <1 empty item>, [ 2, [ 3, [Array] ] ] ]",
+        ),
         (
             "({a: 1, 'b c': {d: {e: {}}}, f() {}})",
-            "{ a: 1, 'b c': { d: [Object] }, f: [Function: f] }",
+            "{ a: 1, 'b c': { d: { e: {} } }, f: [Function: f] }",
         ),
         ("[]", "[]"),
         ("({})", "{}"),
@@ -47,9 +52,9 @@ def test_p_prints_the_value(expression, printed):
 
 def test_file_and_stdin(tmp_path):
     path = tmp_path / "a.js"
-    path.write_text("var x = 2; print(x * 3)", encoding="utf-8")
+    path.write_text("var x = 2; console.log(x * 3)", encoding="utf-8")
     assert run(str(path)) == (0, "6\n", "")
-    assert run("-", stdin="print('in')") == (0, "in\n", "")
+    assert run("-", stdin="console.log('in')") == (0, "in\n", "")
 
 
 def test_an_uncaught_error_shows_the_frames():
@@ -85,7 +90,7 @@ def test_usage_errors(args):
     assert run(*args)[0] == 9  # Node's status for a bad command line
 
 
-def test_help_names_the_stand_ins():
+def test_help():
     code, out, _ = run("--help")
     assert code == 0
     assert "js.node" in out
@@ -106,8 +111,8 @@ REJECTION = (
 
 
 def test_microtasks_run_after_the_script():
-    code = "Promise.resolve().then(() => print(2)); queueMicrotask(() => print(3));"
-    assert run("-e", code + "print(1)") == (0, "1\n2\n3\n", "")
+    code = "Promise.resolve().then(() => console.log(2)); queueMicrotask(() => console.log(3));"
+    assert run("-e", code + "console.log(1)") == (0, "1\n2\n3\n", "")
 
 
 def test_p_prints_after_the_microtasks():
@@ -173,19 +178,19 @@ def test_only_the_first_unhandled_rejection_is_reported():
 
 
 def test_a_rejection_handled_in_a_later_microtask_is_quiet():
-    code = "var p = Promise.reject(1); queueMicrotask(() => p.catch(() => print('c')))"
+    code = "var p = Promise.reject(1); queueMicrotask(() => p.catch(() => console.log('c')))"
     assert run("-e", code) == (0, "c\n", "")
 
 
 def test_a_throwing_microtask_stops_the_queue():
-    code = "queueMicrotask(() => { throw new Error('m') }); queueMicrotask(print)"
+    code = "queueMicrotask(() => { throw new Error('m') }); queueMicrotask(console.log)"
     status, out, err = run("-e", code)
     assert (status, out) == (1, "")
     assert err.startswith("Uncaught Error: m\n")
 
 
 def test_an_uncaught_script_error_runs_no_microtasks():
-    code = "Promise.resolve().then(() => print('no')); null.x"
+    code = "Promise.resolve().then(() => console.log('no')); null.x"
     status, out, err = run("-e", code)
     assert (status, out) == (1, "")
     assert "TypeError" in err

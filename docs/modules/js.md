@@ -562,6 +562,19 @@ Differences from Node 26.15.0:
 - A class without a constructor of its own has the place `(<anonymous>)`.
 - The message of an error the engine throws is this engine's wording.
 
+### `util` and `console`
+
+`lib/internal/util/inspect.js` is `util.inspect` and `util.format`, written in JS with Node 26.15.0 as the oracle (`tests/js/node/runtime/data/inspect.mjs`). `lib/console.js` writes through the `stdio` binding (a lone surrogate as U+FFFD) and loads `inspect` only for a value that is not a string or a number. `util` has `format`, `formatWithOptions`, `inspect`, `promisify`, `callbackify`, `inherits`, `deprecate`, `isDeepStrictEqual`, `types`, `stripVTControlCharacters` and `styleText`; `TextEncoder` and `TextDecoder` only if the globals exist. `require('util/types')` and `require('sys')` work.
+
+Differences from Node 26.15.0:
+
+- A proxy cannot be told from its target through `js.api`: it is inspected as its target, and `util.types.isProxy` is always false.
+- The entries of a map or set iterator are not shown (`[Set Iterator] {  }`), and a module namespace's are not special.
+- A regular expression is coloured as one piece, without Node 26's highlighting.
+- A value nested more than 1000 levels deep is cut with Node's "Inspection interrupted" text.
+- `util.inspect` takes about a millisecond for each array element or property on the reference engine.
+- A built-in takes the intrinsics it uses when it is first loaded, not when the program starts, so a program that replaces them first can change it.
+
 ## Current state
 
 Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.

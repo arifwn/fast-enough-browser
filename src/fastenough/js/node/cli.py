@@ -1,9 +1,7 @@
 """``python -m fastenough.js``: the command line of ``js.node``, as close to
 Node's as it goes (ADR 0042).
 
-Only ``js.api`` is used, so that any engine can run it. The ``console`` and
-``print`` installed here are minimal stand-ins until js-node-runtime writes
-Node's ``console`` in ``lib/``.
+Only ``js.api`` is used, so that any engine can run it.
 """
 
 from __future__ import annotations
@@ -32,11 +30,9 @@ options:
   -v, --version      print the Node version this runtime follows
   --                 end of options; the next argument is the script
 
-console.log and console.error write their arguments joined by spaces, print
-writes one argument to a line, and queueMicrotask queues a microtask. These
-are minimal stand-ins; js.node will replace them. Microtasks run after the
-script; an uncaught error in one, or a rejection nothing handles, exits
-with status 1."""
+js.node runs the program with Node's globals. Microtasks run after the
+script; an uncaught error in one, or a rejection nothing handles, exits with
+status 1."""
 
 
 class _Formatter:
@@ -207,32 +203,24 @@ class _Host:
             )
 
 
-def _install(realm: Any, formatter: _Formatter, agent: Any) -> None:
-    def writer(stream_name: str) -> Any:
-        def write(*args: Any) -> None:
-            stream = getattr(sys, stream_name)
-            _write(stream, " ".join(formatter(a) for a in args))
-
-        return write
-
-    def print_(*args: Any) -> None:
-        for argument in args:
-            _write(sys.stdout, formatter(argument))
-
+def _install(realm: Any, agent: Any) -> None:
     def queue_microtask(*args: Any) -> None:
         callback = args[0] if args else None
         if not (isinstance(callback, js.Object) and callback.is_callable):
             raise js.TypeError('The "callback" argument must be of type function')
         agent.enqueue_microtask(callback)
 
-    console = realm.evaluate_script("({})")
-    console.set("log", realm.host_function(writer("stdout"), "log"))
-    console.set("error", realm.host_function(writer("stderr"), "error"))
-    realm.global_object.set("console", console)
     realm.global_object.set(
         "queueMicrotask", realm.host_function(queue_microtask, "queueMicrotask", 1)
     )
-    realm.global_object.set("print", realm.host_function(print_, "print", 1))
+
+
+def _inspect(runtime: Runtime, value: Any) -> str:
+    """``value`` as ``-p`` prints it: ``console.log``'s text for one value."""
+    inspect = runtime.require_builtin("internal/util/inspect")
+    if isinstance(value, str):
+        return value
+    return runtime.realm.call(inspect.get("inspect"), None, value)
 
 
 def _report(
@@ -368,7 +356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     agent.set_error_reporter(host.uncaught)
     realm = runtime.realm
     formatter = _Formatter(realm)
-    _install(realm, formatter, agent)
+    _install(realm, agent)
     try:
         if options.code is None and options.script != "-":
             runtime.run_main(url)
@@ -381,7 +369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if host.failure is None:
                 raise
         if options.print_value:
-            _write(sys.stdout, formatter(value))
+            _write(sys.stdout, _inspect(runtime, value))
         if host.failure is not None:
             _report(host.failure, source, url, formatter)
             return 1
