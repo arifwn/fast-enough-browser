@@ -117,7 +117,6 @@ def test_block_functions(run, source, expected):
         "async function* f() {}",
         "({async *m() {}})",
         "async () => 1",
-        "import('a')",
     ],
 )
 def test_async_and_modules_are_not_supported(run, source):

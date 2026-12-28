@@ -9,7 +9,8 @@ from typing import Any
 from fastenough.js.api.values import Undefined
 from fastenough.js.python.interpreter import statements
 from fastenough.js.python.interpreter.classes import _ElementFunction
-from fastenough.js.python.interpreter.core import ScriptRecord, as_value, capture_frames
+from fastenough.js.python.interpreter.core import as_value, capture_frames
+from fastenough.js.python.interpreter.dynamic_import import EvalRecord
 from fastenough.js.python.interpreter.functions import (
     ESFunction,
     declare_lexical,
@@ -109,7 +110,7 @@ def _perform_eval(source: str, realm: Any, caller: Any) -> Any:
         cx.lexical_environment = lexical
         cx.variable_environment = variable
         cx.private_environment = private
-        cx.script = ScriptRecord(realm, source, url)
+        cx.script = EvalRecord(realm, source, url)
         cx.strict = strict
         yield _eval_declaration_instantiation(program, variable, lexical, cx)
         return as_value((yield statements.statement_list(program.body, cx)))

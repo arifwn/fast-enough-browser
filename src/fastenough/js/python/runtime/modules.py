@@ -44,6 +44,7 @@ __all__ = [
     "ModuleRecord",
     "ModuleRequest",
     "ResolvedBinding",
+    "ScriptReferrer",
     "SyntheticModuleRecord",
     "binding_value",
     "evaluate_module",
@@ -131,12 +132,14 @@ class ModuleHost:
         """``HostLoadImportedModule``: call ``finish`` with a module record or
         a ``JSThrow``, now or later.
         """
+        # Node's words for a module that cannot be found, and why.
+        importer = f" imported from {referrer.url}" if referrer.url else ""
         finish(
             JSThrow(
                 _type_error_value(
                     referrer.realm,
-                    f"Cannot load '{from_code_units(request.specifier)}': "
-                    "there is no module loader",
+                    f"Cannot find module '{from_code_units(request.specifier)}'"
+                    f"{importer} (there is no module loader)",
                 )
             )
         )
@@ -212,6 +215,21 @@ class ModuleEnvironment(DeclarativeEnvironment):
         if type(self.bindings.get(name)) is ImportBinding:
             raise throw_type_error("Assignment to constant variable.")
         super().set_mutable_binding(name, value, strict)
+
+
+class ScriptReferrer:
+    """The referrer of an ``import()`` that is not in module code: a script
+    (``record`` is its ``ScriptRecord``) or, when no script or module is
+    active, the realm. ``handle`` is the API layer's.
+    """
+
+    __slots__ = ("handle", "realm", "record", "url")
+
+    def __init__(self, realm: Any, url: str | None, record: Any = None) -> None:
+        self.realm = realm
+        self.url = url
+        self.record = record
+        self.handle: Any = None
 
 
 class ModuleRecord:

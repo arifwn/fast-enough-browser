@@ -517,6 +517,13 @@ class _HostAgent(Agent):
                 raise
             self.report_error(error)
 
+    # Modules (JS round 3 wave 2, js-import step): the host of ``import()``.
+
+    def module_host(self) -> Any:
+        from .api_modules import _Host
+
+        return _Host(self)
+
 
 class PythonEngine:
     """The pure Python reference engine."""

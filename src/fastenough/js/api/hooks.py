@@ -11,9 +11,13 @@ specification's default.
 The module hooks are called so (``js.api.modules``):
 
 ``load_imported_module(referrer, specifier, attributes, host_value, finish)``
-    ``referrer`` is the importing :class:`~.modules.Module`, ``specifier`` a
-    ``str``, ``attributes`` a ``dict`` of ``str`` and ``host_value`` what
-    ``load`` was given. Return the :class:`~.modules.Module` to use (of the
+    ``referrer`` is the importing :class:`~.modules.Module`, or, for an
+    ``import()`` outside module code, a :class:`~.modules.Script` (the script
+    or ``eval`` caller, or the realm, with a ``url`` of ``None``). A host
+    resolves a relative ``specifier`` against ``referrer.url``. ``specifier``
+    is a ``str``, ``attributes`` a ``dict`` of ``str`` and ``host_value`` what
+    ``load`` was given (``None`` for ``import()``). An ``import()`` calls the
+    hook every time, and what it raises or fails with rejects its promise. Return the :class:`~.modules.Module` to use (of the
     same agent), or ``None`` and call ``finish(result)`` later, on the
     agent's thread, with the module or with an exception (``ThrowError``,
     ``ThrownError``) that the load fails with. Raising works as returning a

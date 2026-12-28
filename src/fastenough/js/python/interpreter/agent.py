@@ -354,3 +354,14 @@ class Agent:
                 self.report_error(
                     self.thrown_exception(realm, thrown.value, thrown.frames)
                 )
+
+    # Modules
+
+    def module_host(self) -> Any:
+        """The ``ModuleHost`` of an ``import()`` that is not in module code;
+        an embedder's agent overrides it.
+        """
+        # Imported here: the runtime modules import each other in a cycle.
+        from fastenough.js.python.runtime.modules import ModuleHost
+
+        return ModuleHost()

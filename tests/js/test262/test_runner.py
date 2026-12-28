@@ -336,7 +336,6 @@ def test_module_async(checkout):
     assert (result.outcome, result.message) == ("pass", "")
 
 
-@pytest.mark.parametrize("body", ["await 1;", "import('./x.js');"])
-def test_module_tests_of_wave_2_are_unsupported(checkout, body):
-    result = run_module_test(checkout, ("", ""), body + "\n")
+def test_top_level_await_is_unsupported(checkout):
+    result = run_module_test(checkout, ("", ""), "await 1;\n")
     assert result.outcome == "unsupported"
