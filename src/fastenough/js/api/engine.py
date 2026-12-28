@@ -60,6 +60,10 @@ class Realm(Protocol):
         """Call ``function``; like ``function.call`` with progress reports."""
         ...
 
+    # Promises (JS round 3, js-promises step): add below, never above.
+
+    # Modules (JS round 3, js-modules step): add below, never above.
+
 
 class Agent(Protocol):
     """One heap, one microtask queue, one thread of execution at a time."""
@@ -90,6 +94,8 @@ class Agent(Protocol):
         ``None`` for the ``fastenough.js`` logger.
         """
         ...
+
+    # Promises (JS round 3, js-promises step): add below, never above.
 
 
 class Engine(Protocol):

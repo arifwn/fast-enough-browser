@@ -317,6 +317,10 @@ class _HostRealm:
             raise TypeError("the function belongs to another agent")
         return function._call(this, args, progress)
 
+    # Promises (JS round 3, js-promises step): add below, never above.
+
+    # Modules (JS round 3, js-modules step): add below, never above.
+
 
 def _thrown_value(error: errors.ThrowError, realm: Realm) -> Any:
     """The value a host function's ``ThrowError`` throws."""
@@ -399,6 +403,8 @@ class _HostAgent(Agent):
                 self.report_error(error)
 
         self.enqueue_job(job, self._first_realm)
+
+    # Promises (JS round 3, js-promises step): add below, never above.
 
 
 class PythonEngine:
