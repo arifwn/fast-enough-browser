@@ -706,10 +706,15 @@ def test_collecting_a_suspended_generator_touches_nothing(run):
     agent = run.agent
     seen = []
 
+    def generators():
+        return sum(type(o).__name__ == "GeneratorObject" for o in gc.get_objects())
+
     def collect():
         before = (len(agent.contexts), agent._call_depth)
+        alive = generators()
         gc.collect()
-        seen.append((before, (len(agent.contexts), agent._call_depth)))
+        seen.append((alive - generators(), before))
+        seen.append((1, (len(agent.contexts), agent._call_depth)))
 
     run.realm.global_object.set("collect", run.realm.host_function(collect))
     run(
@@ -722,10 +727,18 @@ def test_collecting_a_suspended_generator_touches_nothing(run):
         }
     """
     )
-    # A cycle too, so that only the collector can free it.
-    run("var it = f(); it.next(); it.self = it; it = null")
     source = "(function () { let a = 1; { let b = 2; collect(); return a + b } })()"
-    assert run(source) == 3.0
-    assert [before == after for before, after in seen] == [True]
+    # No automatic collection, so that collect() is what frees the generator;
+    # it is in a cycle, so that nothing but the collector can.
+    gc.collect()
+    gc.disable()
+    try:
+        run("var it = f(); it.next(); it.self = it; it = null")
+        assert run(source) == 3.0
+    finally:
+        gc.enable()
+    # One generator was freed, inside collect(), and the state is as before.
+    assert [freed for freed, _ in seen] == [1, 1]
+    assert seen[0][1] == seen[1][1]
     assert run("log.length") == 0.0
     assert (agent.contexts, agent._call_depth) == ([], 0)

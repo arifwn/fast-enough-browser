@@ -1,7 +1,8 @@
 """Time evaluation (ADR 0041): ``tools/bench_js_driver.py``'s loop as JS source.
 
 ``s = s + o.x * i`` and a few other loop shapes, each 200,000 iterations
-through ``realm.evaluate_script``, in microseconds per iteration.
+through ``realm.evaluate_script``, in microseconds per iteration. The generator
+line is a ``for-of`` over that many yielded values.
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ LOOPS = {
     "function call": (
         "(function () { function f(a) { return a + 1 }"
         " var s = 0; for (var i = 0; i < N; i++) s = f(s) })()"
+    ),
+    "generator, per value": (
+        "(function () { function* gen() { for (var i = 0; i < N; i++) yield i }"
+        " var s = 0; for (const x of gen()) s += x })()"
     ),
 }
 

@@ -53,6 +53,10 @@ a JS ``finally`` with a Python ``finally``, and never catch ``BaseException``
 or ``GeneratorExit``. A Python ``finally`` is only for engine bookkeeping that
 must also run on termination (popping an execution context), with a comment.
 
+``generator.return()`` is the other exception a ``yield`` can raise,
+:class:`~..runtime.completion.GeneratorReturn`: a ``return`` completion, which
+JS ``catch`` does not see and JS ``finally`` does.
+
 **Steps.** One step is one resumption of a generator, the first one included,
 so a call that runs no further costs one step and each value it gets back
 costs one more. A budget of ``n`` steps (``Limits.steps``) allows ``n``

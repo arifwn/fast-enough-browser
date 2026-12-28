@@ -86,9 +86,11 @@ Values: `undefined` is `js.Undefined` (and a Python `None` going in, so a host f
 
 Evaluating a node is described under "Evaluation". Anything that may run JS is a generator that the driver loop runs (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS. The contract in full is the docstring of `js/python/interpreter/driver.py`:
 
-- **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators, and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
+- **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators (and the two requests under "Suspending" below), and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
 - **Throwing** is the exception `JSThrow`. A JS `catch` or `finally` is `except JSThrow` that records the completion, followed by ordinary code; never a Python `finally`, and never catch `BaseException`. Python `finally` is only for bookkeeping that must run on termination too.
 - **A step** is one resumption of a generator. The budget, `interrupt()`, progress reports and the trace hook are checked there, so every loop that can run long must yield in each turn.
+- **Suspending.** `sent = yield Suspend(value)` suspends a slice of the stack, which `run_slice` runs again (see "Generators"). A frame that can be inside a slice must never change agent state (contexts, call depth, the microtask queue) in a Python `finally`: a dropped slice is closed by the garbage collector in the middle of whatever else is running.
+- **`return` can arrive inside an expression.** `generator.return()` raises `GeneratorReturn` at the `yield`. Code that cleans up in `except JSThrow` around something that can `yield` (closing an iterator, say) must handle it too.
 - **Current realm.** Operations take no realm; `raise throw_type_error("...")` and `to_object` use that of the running execution context.
 
 A built-in is called as `behaviour(this, args, new_target)` with `args` a list (`arg(args, i)` is `undefined` when missing):
@@ -172,6 +174,48 @@ Environment records, private names and the arguments objects are in `js.python.r
 | `language/types` | 211 | 0 | 0 | 0 |
 | `language/white-space` | 134 | 0 | 0 | 0 |
 | `all` | 53814 | 7693 | 17280 | 15284 |
+
+## Generators
+
+`interpreter/generators.py` has the generator object, `next`/`throw`/`return` and the evaluators of `yield` and `yield*`; `builtins/generator.py` has `%GeneratorFunction%` and `%GeneratorPrototype%`.
+
+**Suspension.** A generator's body runs as a *slice* of the driver's stack. `run_slice(frames, value, error)` (in `driver.py`) yields a `Resume` request, which puts the frames on the stack and sends or throws into the top one. A `yield` evaluator yields `Suspend(result_object)`; the driver finds the nearest `run_slice` frame below, moves everything above it into `Suspend.frames`, and `run_slice` returns the `Suspend`. The frames are ordinary Python generators kept on the generator object, so any later run of the agent can resume them: a nested one from a host function, a microtask checkpoint, or `next` called from Python. Both requests are handled only when what was yielded is not a generator, so plain calls cost what they did.
+
+**Execution contexts.** A generator function's call instantiates the parameters, makes the object and keeps the call's execution context on it. `next` pushes that context again (with the call-depth check) and pops it when the slice suspends or finishes, from a frame below the slice. Nothing in a suspended slice holds agent state. A `RangeError` from the depth check leaves the generator suspended.
+
+**Abandoned generators.** A suspended generator that nothing refers to is collected at any moment, and Python closes its frames, running their Python `finally` blocks. Those only restore the environments of the generator's own context (the rule under "Writing engine code"), and JS `finally` blocks never run. A collected `yield*` chain is closed one generator after another (`GeneratorObject.__del__` queues the slices), since closing each inside the one before would overflow Python's stack.
+
+**`return(v)` and `throw(e)`.** `throw` throws `JSThrow` into the frame that yielded. `return` throws `GeneratorReturn`, which is not a `JSThrow`: JS `catch` does not see it, and it passes up through the expression evaluators. The `try` statement and `for-of` turn it into the `return` completion it stands for, so that a `finally` can override it (by returning, throwing, `break`, `continue`, or by yielding, after which `return()` gives `{done: false}`) and iterators are closed with a normal completion (an error of the iterator's `return` replaces the generator's). Array patterns close their iterator the same way; `yield*` passes it to the inner iterator. The body's bottom frame turns it into the return value.
+
+**What `await` will use** (the next step: async functions, async generators, top-level `await`). The same slices and requests. An async function's body is a slice that is started at once; `await` calls `PromiseResolve` and `PerformPromiseThen` with two reactions that run the slice again, sending the value or throwing `JSThrow(reason)`, and then yields a `Suspend` (a subclass, so that an async generator's resumer can tell `await` from `yield`). A module with top-level `await` is a slice in the same way. The reactions run as jobs, in a later run of the driver, which the slices allow. `yield*` and `for-of` will need their async forms (`Await` of each inner result, `AsyncIteratorClose`), and `return` in an async generator awaits its value before it unwinds.
+
+**Limits.** Each level of a `yield*` chain uses two entries of `Limits.call_depth` (the built-in `next` and the generator), so under the default of 10,000 a chain of about 5,000 gives a `RangeError`, about where V8's stack ends too. Each `next` on such a chain runs down the whole chain.
+
+**test262** (commit `3bdf15a6`, scenarios). Everything that fails or is unsupported in the directories of generators needs async functions, promises, typed arrays, `ArrayBuffer` or `DataView`.
+
+| Directory under `test/` | pass | fail | unsupported | skip |
+| --- | --- | --- | --- | --- |
+| `language/statements/generators` | 518 | 0 | 0 | 0 |
+| `language/expressions/generators` | 554 | 0 | 0 | 0 |
+| `language/expressions/yield` | 123 | 0 | 0 | 0 |
+| `built-ins/GeneratorPrototype` | 122 | 0 | 0 | 0 |
+| `built-ins/GeneratorFunction` | 44 | 0 | 2 | 0 |
+| `language/statements/for-of` | 1380 | 46 | 0 | 18 |
+| `language/expressions/object/method-definition` | 391 | 4 | 194 | 0 |
+| `language/statements/class` | 6431 | 62 | 2302 | 35 |
+| `language/expressions/class` | 5831 | 44 | 2290 | 26 |
+All of `test/language` with generators: 32,552 pass, 226 fail, 10,266 unsupported, 1,971 skipped, with no failure that the expected failures of round 2 did not already list, and 6,153 of those entries now passing. Unsupported are async functions (9,819) and modules (447). The failures are `Promise`, typed arrays, `ArrayBuffer`, `DataView`, proper tail calls and V8's `.caller`.
+
+In the other directories of `test/language` nothing changed since round 2; in these, with fail counts as before:
+
+| Directory under `test/language` | pass | unsupported |
+| --- | --- | --- |
+| `arguments-object` | 228 → 338 | 230 → 120 |
+| `computed-property-names` | 86 → 96 | 10 → 0 |
+| `eval-code` | 306 → 354 | 144 → 96 |
+| `expressions` | 12644 → 15786 | 8011 → 4869 |
+| `rest-parameters` | 34 → 36 | 8 → 6 |
+| `statements` | 9685 → 12526 | 8010 → 5169 |
 
 ## The parser
 
