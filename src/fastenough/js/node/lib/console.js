@@ -6,6 +6,7 @@
 
 const stdio = internalBinding('stdio');
 const { now } = internalBinding('util');
+const registry = require('internal/process/registry');
 const { apply } = Reflect;
 const { defineProperty, keys: ObjectKeys } = Object;
 const ArrayIsArray = Array.isArray;
@@ -25,6 +26,8 @@ function colorsFor(stream) {
     stdio.env('TERM') !== 'dumb';
 }
 
+// process.stdout or stderr without loading process: once it is there, its
+// `write` is used, which a program may replace.
 function standardStream(fd) {
   return {
     fd,
@@ -32,7 +35,9 @@ function standardStream(fd) {
       return stdio.isTTY(fd);
     },
     write(text) {
-      stdio.write(fd, text);
+      const stream = registry.streams[fd];
+      if (stream === undefined) stdio.write(fd, text);
+      else stream.write(text);
     },
   };
 }

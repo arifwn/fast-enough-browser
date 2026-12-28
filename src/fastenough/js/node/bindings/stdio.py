@@ -35,7 +35,16 @@ def create(runtime: Runtime) -> js.Object:
             return runtime.stdout
         return runtime.stderr if fd == 2 else runtime.stdin
 
+    def flush(fd: Any) -> None:
+        try:
+            stream(fd).flush()
+        except (OSError, ValueError):
+            pass
+
     def write(fd: Any, text: Any) -> None:
+        # Node writes at once: keep the two streams in order.
+        if fd == 2:
+            flush(1)
         target = stream(fd)
         try:
             target.write(_text(text))
@@ -43,12 +52,6 @@ def create(runtime: Runtime) -> js.Object:
             encoding = getattr(target, "encoding", None) or "utf-8"
             target.write(_text(text).encode(encoding, "replace").decode(encoding))
         except BrokenPipeError:
-            pass
-
-    def flush(fd: Any) -> None:
-        try:
-            stream(fd).flush()
-        except (OSError, ValueError):
             pass
 
     def is_tty(fd: Any) -> bool:

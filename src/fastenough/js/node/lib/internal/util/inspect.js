@@ -806,6 +806,13 @@ function formatError(error, constructor, tag, ctx, keys) {
       }
     }
   }
+  // Node's own errors name their code in the header of their stack.
+  const code = error.code;
+  if (typeof code === 'string' && startsWith(code, 'ERR_') &&
+      startsWith(stack, `${name}: `) &&
+      startsWith(`${error}`, `${name} [${code}]`)) {
+    stack = `${name} [${code}]${slice(stack, name.length)}`;
+  }
   if (hasOwn(error, 'cause') && !includes(keys, 'cause')) push(keys, 'cause');
   if (hasOwn(error, 'errors') && ArrayIsArray(error.errors) &&
       !includes(keys, 'errors')) {
