@@ -151,7 +151,6 @@ def test_outcomes(checkout, execution, outcome):
     [
         ("features: [Temporal]", "feature Temporal"),
         ("features: [IsHTMLDDA]", "host IsHTMLDDA"),
-        ("includes: [detachArrayBuffer.js]", "host detachArrayBuffer"),
     ],
 )
 def test_skips(checkout, extra, reason):

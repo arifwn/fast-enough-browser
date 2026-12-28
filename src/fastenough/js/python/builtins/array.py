@@ -36,6 +36,7 @@ from fastenough.js.python.runtime.symbols import (
     TO_STRING_TAG,
     UNSCOPABLES,
 )
+from fastenough.js.python.runtime.typed_arrays import TypedArrayObject
 
 from ._install import constructor, getter, method
 
@@ -334,7 +335,13 @@ def iterator_next(this: Any, args: list[Any], new_target: Any) -> Any:
     if array is None:
         return (yield operations.create_iter_result_object(Undefined, True))
     index = this.next_index
-    if index >= (yield operations.length_of_array_like(array)):
+    if isinstance(array, TypedArrayObject):
+        length = array.length()
+        if length is None:
+            raise throw_type_error("Cannot iterate a detached typed array")
+    else:
+        length = yield operations.length_of_array_like(array)
+    if index >= length:
         this.iterated = None
         return (yield operations.create_iter_result_object(Undefined, True))
     this.next_index = index + 1

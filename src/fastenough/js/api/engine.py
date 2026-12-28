@@ -116,6 +116,48 @@ class Realm(Protocol):
 
     # Binary data (JS round 3 wave 2, js-typed-arrays step): add below, never above.
 
+    def create_array_buffer(
+        self, data: Any = b"", *, max_byte_length: int | None = None
+    ) -> Object:
+        """A new ``ArrayBuffer`` holding a copy of ``data``, any bytes-like
+        object, resizable up to ``max_byte_length`` if that is given. A
+        ``ThrownError`` (a ``RangeError``) past the agent's memory limit, and
+        ``ValueError`` if ``data`` is longer than ``max_byte_length``.
+
+        To put a typed array over it, construct one as a script would:
+        ``realm.global_object.get("Uint8Array").construct(buffer)``.
+        """
+        ...
+
+    def buffer_view(self, value: Object) -> memoryview:
+        """The bytes of an ``ArrayBuffer``, or those a typed array or
+        ``DataView`` covers, as a writable ``memoryview`` of the engine's own
+        memory: writes show on both sides without a copy. ``TypedArray`` and
+        ``DataView`` offsets are applied, and the items are bytes.
+
+        The view covers what ``value`` covers now. After a resize take a new
+        one. After a detach (``transfer`` in JS, or
+        :meth:`detach_array_buffer`) the view keeps the old bytes, which
+        neither JS nor a new buffer sees.
+
+        ``TypeError`` if ``value`` is not one of these objects of this agent,
+        or its buffer is detached or has shrunk past it.
+        """
+        ...
+
+    def detach_array_buffer(self, buffer: Object) -> None:
+        """Detach an ``ArrayBuffer`` (``postMessage`` transfer); detaching one
+        twice does nothing. ``TypeError`` if it is not an ``ArrayBuffer`` of
+        this agent.
+        """
+        ...
+
+    def is_detached_buffer(self, buffer: Object) -> bool:
+        """Whether an ``ArrayBuffer`` is detached; ``TypeError`` as for
+        :meth:`detach_array_buffer`.
+        """
+        ...
+
 
 class Agent(Protocol):
     """One heap, one microtask queue, one thread of execution at a time."""
