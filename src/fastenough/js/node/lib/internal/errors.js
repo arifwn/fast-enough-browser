@@ -62,13 +62,67 @@ function describeReceived(value) {
 }
 
 // Base (js-node-base).
+// Node's names that are types (written lowercase in the message); a
+// capitalized name is a class ("an instance of Error"), anything else is
+// written as it is.
+const kTypes = ['string', 'function', 'number', 'object', 'Function',
+  'Object', 'boolean', 'bigint', 'symbol'];
+const classPattern = /^([A-Z][a-z0-9]*)+$/;
+
+function oneOf(list, single, plural) {
+  if (list.length > 2) {
+    const last = list[list.length - 1];
+    return `${plural} ${list.slice(0, -1).join(', ')}, or ${last}`;
+  }
+  if (list.length === 2) return `${plural} ${list[0]} or ${list[1]}`;
+  return `${single} ${list[0]}`;
+}
+
 E('ERR_INVALID_ARG_TYPE', (name, expected, actual) => {
-  const kind = name.includes('.') ? 'property' : 'argument';
-  const list = Array.isArray(expected) ? expected : [expected];
-  const types = list.length > 1
-    ? `one of type ${list.slice(0, -1).join(', ')} or ${list[list.length - 1]}`
-    : `of type ${list[0]}`;
-  return `The "${name}" ${kind} must be ${types}.${describeReceived(actual)}`;
+  let message = 'The ';
+  if (name.endsWith(' argument')) {
+    message += `${name} `;
+  } else {
+    message += `"${name}" ${name.includes('.') ? 'property' : 'argument'} `;
+  }
+  message += 'must be ';
+  const types = [];
+  const instances = [];
+  const other = [];
+  for (const value of Array.isArray(expected) ? expected : [expected]) {
+    if (kTypes.includes(value)) types.push(value.toLowerCase());
+    else if (classPattern.test(value)) instances.push(value);
+    else other.push(value);
+  }
+  if (instances.length > 0) {
+    const index = types.indexOf('object');
+    if (index !== -1) {
+      types.splice(index, 1);
+      instances.push('Object');
+    }
+  }
+  if (types.length > 0) {
+    message += oneOf(types, 'of type', 'one of type');
+    if (instances.length > 0 || other.length > 0) message += ' or ';
+  }
+  if (instances.length > 0) {
+    if (instances.length > 2) {
+      message += oneOf(instances, '', 'an instance of');
+    } else {
+      message += `an instance of ${instances[0]}`;
+      if (instances.length === 2) message += ` or ${instances[1]}`;
+    }
+    if (other.length > 0) message += ' or ';
+  }
+  if (other.length > 0) {
+    if (other.length > 1) {
+      message += oneOf(other, '', 'one of');
+    } else {
+      if (other[0].toLowerCase() !== other[0]) message += 'an ';
+      message += other[0];
+    }
+  }
+  return `${message}.${describeReceived(actual)}`;
 }, TypeError);
 E('ERR_INVALID_ARG_VALUE', (name, value, reason = 'is invalid') => {
   const kind = name.includes('.') ? 'property' : 'argument';

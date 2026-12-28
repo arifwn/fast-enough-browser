@@ -157,10 +157,21 @@ def test_an_error_from_a_file(tmp_path):
     script.write_text("function f() {\n  throw new Error('x')\n}\nf()\n")
     code, out, err = run("boom.js", cwd=tmp_path)
     assert (code, out) == (1, "")
-    assert err == (
+    # The loader's own frames follow, as Node's do (with other lines).
+    assert err.startswith(
         f"{script}:2\n  throw new Error('x')\n  ^\n\nError: x\n"
-        f"    at f ({script}:2:9)\n    at {script}:4:1\n\nNode.js v26.15.0\n"
+        f"    at f ({script}:2:9)\n    at Object.<anonymous> ({script}:4:1)\n"
+        "    at Module._compile (node:internal/modules/cjs/loader:"
     )
+    assert err.endswith("\n\nNode.js v26.15.0\n")
+
+
+def test_a_syntax_error_in_a_file(tmp_path):
+    script = tmp_path / "bad.js"
+    script.write_text("let a = 1;\nlet b = ;\n")
+    code, out, err = run("bad.js", cwd=tmp_path)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"{script}:2\nlet b = ;\n        ^\n\nSyntaxError: ")
 
 
 def test_an_uncaught_exception_listener_that_throws():

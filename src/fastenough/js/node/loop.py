@@ -308,7 +308,9 @@ class EventLoop:
         if frames:
             frame = frames[0]
             thrown = (frame.url, frame.line, frame.column)
-        if error is not None:
+        # A syntax error's frames are its place in the file (runtime.py
+        # keeps them for errors of the loader's compile).
+        if error is not None and error not in self.runtime._syntax_frames:
             line = self._source_line(thrown)
             # A ``throw`` statement says where; otherwise where the error was
             # made (a built-in's error, a rejection).

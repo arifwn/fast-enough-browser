@@ -102,3 +102,11 @@ def test_host_binding(runtime):
     host = runtime.binding("host")
     assert runtime.realm.call(host.get("cwd"), None) == runtime.cwd
     assert host.get("platform") in ("linux", "darwin", "win32")
+
+
+def test_builtins_load_after_a_program_replaces_map_methods(runtime):
+    runtime.realm.evaluate_script(
+        "Map.prototype.get = Map.prototype.set = Set.prototype.has = () => { throw 1 }"
+    )
+    errors = runtime.require_builtin("internal/errors")
+    assert errors.get("codes").has("ERR_INVALID_ARG_TYPE")

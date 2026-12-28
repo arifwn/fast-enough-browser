@@ -21,7 +21,7 @@ DRIVERS = {
 }
 
 #: Drivers that run: a step adds one when it works.
-READY: set[str] = set()
+READY: set[str] = {"semver.js", "minimist.js"}  # marked.mjs: ES modules, wave 2
 
 
 @pytest.mark.slow

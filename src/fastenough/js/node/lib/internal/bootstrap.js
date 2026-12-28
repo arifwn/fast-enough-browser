@@ -9,7 +9,9 @@
 // here is loaded on first use.
 'use strict';
 
-const cache = new Map();
+// Null-prototype objects, not Map and Set: a program may replace their
+// methods, and every built-in not loaded yet goes through here.
+const cache = Object.create(null);
 
 // Every built-in module name of Node 26.15.0 (`module.builtinModules`
 // without the `_` ones, and the `node:`-only ones without their prefix).
@@ -28,8 +30,10 @@ const builtinModules = [
 ];
 // Names that exist only with the `node:` prefix.
 const prefixOnly = ['ffi', 'sea', 'sqlite', 'test', 'test/reporters'];
-const known = new Set(builtinModules);
-const knownPrefixed = new Set(prefixOnly);
+const known = Object.create(null);
+for (const name of builtinModules) known[name] = true;
+const knownPrefixed = Object.create(null);
+for (const name of prefixOnly) knownPrefixed[name] = true;
 
 // The public name of a built-in for `id` as a program writes it, or null
 // when `id` is no built-in name (then the CommonJS loader looks for a
@@ -37,12 +41,12 @@ const knownPrefixed = new Set(prefixOnly);
 function builtinName(id) {
   if (typeof id !== 'string') return null;
   if (id.startsWith('node:')) return id.slice(5);
-  return known.has(id) ? id : null;
+  return known[id] === true ? id : null;
 }
 
 function isBuiltin(id) {
   const name = builtinName(id);
-  return name !== null && (known.has(name) || knownPrefixed.has(name));
+  return name !== null && (known[name] === true || knownPrefixed[name] === true);
 }
 
 function notSupported(name) {
@@ -54,21 +58,21 @@ function notSupported(name) {
 // name (`internal/errors`, which programs cannot reach).
 function requireBuiltin(id) {
   const name = id.startsWith('node:') ? id.slice(5) : id;
-  const cached = cache.get(name);
+  const cached = cache[name];
   if (cached !== undefined) return cached.exports;
   const wrapper = compileBuiltin(name);
   if (wrapper == null) {
-    if (known.has(name) || knownPrefixed.has(name)) throw notSupported(name);
+    if (known[name] === true || knownPrefixed[name] === true) throw notSupported(name);
     const errors = requireBuiltin('internal/errors');
     throw new errors.codes.ERR_UNKNOWN_BUILTIN_MODULE(id);
   }
   const module = { id: name, exports: {}, loaded: false };
-  cache.set(name, module);
+  cache[name] = module;
   try {
     wrapper.call(module.exports, module.exports, requireBuiltin, module,
                  internalBinding);
   } catch (error) {
-    cache.delete(name);
+    delete cache[name];
     throw error;
   }
   module.loaded = true;

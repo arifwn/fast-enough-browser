@@ -89,7 +89,8 @@ def test_a_syntax_error_shows_the_line():
 def test_a_missing_file():
     code, _, err = run("/nonexistent/x.js")
     assert code == 1
-    assert err.startswith("cannot read the script: ")
+    assert err.startswith("Error: Cannot find module '/nonexistent/x.js'\n")
+    assert "code: 'MODULE_NOT_FOUND'" in err
 
 
 @pytest.mark.parametrize("args", [(), ("--engine", "nope", "-e", "1")])
