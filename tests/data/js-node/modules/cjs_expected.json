@@ -44,6 +44,7 @@
  "module_builtin": [
   "true function true true true false true false",
   "true true false",
+  "true Module",
   "(function (exports, require, module, __filename, __dirname) { X",
   "}); 2",
   ".js,.json,.node",

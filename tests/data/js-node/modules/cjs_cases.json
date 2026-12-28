@@ -81,7 +81,7 @@
  },
  "module_builtin": {
   "tree": {
-   "main.js": "const m = require('module'); print(m === require('node:module'), typeof m, m === module.constructor, m.isBuiltin('fs'), m.isBuiltin('node:fs'), m.isBuiltin('test'), m.isBuiltin('node:test'), m.isBuiltin('./x')); print(m.builtinModules.includes('path'), m.builtinModules.includes('node:sea'), m.builtinModules.includes('sea')); print(m.wrap('X'), m.wrapper.length); print(Object.keys(m._extensions).join()); const r = m.createRequire(__dirname + '/sub/x.js'); print(r('./y'), r.resolve('./y').replace(__dirname, '<root>')); print(m.createRequire(__dirname + '/sub/')('./y')); print(m.createRequire('file://' + __dirname + '/sub/x.js')('./y'));",
+   "main.js": "const m = require('module'); print(m === require('node:module'), typeof m, m === module.constructor, m.isBuiltin('fs'), m.isBuiltin('node:fs'), m.isBuiltin('test'), m.isBuiltin('node:test'), m.isBuiltin('./x')); print(m.builtinModules.includes('path'), m.builtinModules.includes('node:sea'), m.builtinModules.includes('sea')); print(m.Module === m, require('module').Module.name); print(m.wrap('X'), m.wrapper.length); print(Object.keys(m._extensions).join()); const r = m.createRequire(__dirname + '/sub/x.js'); print(r('./y'), r.resolve('./y').replace(__dirname, '<root>')); print(m.createRequire(__dirname + '/sub/')('./y')); print(m.createRequire('file://' + __dirname + '/sub/x.js')('./y'));",
    "sub/y.js": "module.exports = 'y';"
   },
   "main": "main.js"

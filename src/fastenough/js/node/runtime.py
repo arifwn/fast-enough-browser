@@ -225,12 +225,12 @@ class Runtime:
         path`` resolves it. ``argv[0]`` becomes its file name before anything
         runs.
         """
-        request = os.path.join(self.cwd, path)
+        request = os.path.normpath(os.path.join(self.cwd, path))
         try:
             found = self.module_resolver().resolve_require(request, self.cwd)
             filename = found.path
         except ResolveError:
-            filename = os.path.normpath(request)  # the loader reports it
+            filename = request  # the loader reports it
         self.argv[:1] = [filename]
         loader = self.require_builtin("internal/modules/cjs/loader")
         try:

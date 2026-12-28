@@ -120,7 +120,9 @@
    "code": "MODULE_NOT_FOUND",
    "name": "Error",
    "message": "Cannot find module '<root>/n/nope.js'. Please verify that the package.json has a valid \"main\" entry",
-   "stack": false
+   "stack": false,
+   "path": "<root>/n/package.json",
+   "requestPath": "./n"
   },
   {
    "from": "run.js",
@@ -392,7 +394,8 @@
    "code": "MODULE_NOT_FOUND",
    "name": "Error",
    "message": "Cannot find module '<root>/node_modules/p/nothing.js'",
-   "stack": false
+   "stack": false,
+   "path": "<root>/node_modules/p"
   },
   {
    "from": "run.js",
@@ -400,7 +403,8 @@
    "code": "MODULE_NOT_FOUND",
    "name": "Error",
    "message": "Cannot find module '<root>/node_modules/p/f'",
-   "stack": false
+   "stack": false,
+   "path": "<root>/node_modules/p"
   },
   {
    "from": "run.js",
@@ -515,7 +519,8 @@
    "code": "MODULE_NOT_FOUND",
    "name": "Error",
    "message": "Cannot find module '<root>/node_modules/m/z'",
-   "stack": false
+   "stack": false,
+   "path": "<root>/node_modules/p/package.json"
   },
   {
    "from": "node_modules/p/d.js",
@@ -725,7 +730,8 @@
    "code": "MODULE_NOT_FOUND",
    "name": "Error",
    "message": "Cannot find module '<root>/node_modules/q5/nope'",
-   "stack": false
+   "stack": false,
+   "path": "<root>/node_modules/q5"
   },
   {
    "from": "run.js",
@@ -959,6 +965,28 @@
    "from": "store/e@1/node_modules/e/index.js",
    "request": "f",
    "result": "<root>/store/e@1/node_modules/f/index.js"
+  }
+ ],
+ "broken_main": [
+  {
+   "from": "run.js",
+   "request": "b",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/node_modules/b/missing.js'. Please verify that the package.json has a valid \"main\" entry",
+   "stack": false,
+   "path": "<root>/node_modules/b/package.json",
+   "requestPath": "b"
+  },
+  {
+   "from": "run.js",
+   "request": "./node_modules/b",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/node_modules/b/missing.js'. Please verify that the package.json has a valid \"main\" entry",
+   "stack": false,
+   "path": "<root>/node_modules/b/package.json",
+   "requestPath": "./node_modules/b"
   }
  ]
 }

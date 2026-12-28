@@ -389,7 +389,9 @@ class Resolver:
             if found is not None:
                 return found
         if kind == "dir":
-            return self._load_directory(os.path.normpath(candidate), extensions)
+            return self._load_directory(
+                os.path.normpath(candidate), request, extensions
+            )
         return None
 
     def _with_extensions(self, path: str, extensions: Sequence[str]) -> str | None:
@@ -398,7 +400,9 @@ class Resolver:
                 return path + extension
         return None
 
-    def _load_directory(self, directory: str, extensions: Sequence[str]) -> str | None:
+    def _load_directory(
+        self, directory: str, request: str, extensions: Sequence[str]
+    ) -> str | None:
         package = self.read_package(directory)
         main = package.data.get("main") if package is not None else None
         index = os.path.join(directory, "index")
@@ -417,7 +421,7 @@ class Resolver:
                 "MODULE_NOT_FOUND",
                 f"Cannot find module '{target}'. Please verify that the "
                 'package.json has a valid "main" entry',
-                props={"path": package.path, "requestPath": directory},
+                props={"path": package.path, "requestPath": request},
             )
         return found
 
@@ -438,19 +442,21 @@ class Resolver:
                     url = self._exports(
                         package, "." + (name[2] or ""), None, conditions
                     )
-                    return self._exact(url)
+                    return self._exact(url, package.directory)
             found = self._load(os.path.join(directory, request), request, extensions)
             if found is not None:
                 return found
         return None
 
-    def _exact(self, path: str) -> str:
-        """A target of ``exports`` or ``imports``: the file must be there."""
+    def _exact(self, path: str, owner: str) -> str:
+        """A target of ``exports`` or ``imports``: the file must be there.
+        ``owner`` is what Node calls the error's ``path``.
+        """
         if self.fs.kind(path) != "file":
             raise ResolveError(
                 "MODULE_NOT_FOUND",
                 f"Cannot find module '{path}'",
-                props={"path": path},
+                props={"path": owner},
             )
         return path
 
@@ -470,7 +476,8 @@ class Resolver:
         if request != name and not request.startswith(name + "/"):
             return None
         subpath = "." + request[len(name) :]
-        return self._exact(self._exports(package, subpath, imported_from, conditions))
+        url = self._exports(package, subpath, imported_from, conditions)
+        return self._exact(url, package.directory)
 
     # exports and imports ----------------------------------------------------
 
@@ -540,7 +547,7 @@ class Resolver:
                 f"{package.path} imported from {imported_from}",
                 kind="TypeError",
             )
-        return found if is_builtin(found) else self._exact(found)
+        return found if is_builtin(found) else self._exact(found, package.path)
 
     def _match(
         self,
@@ -737,7 +744,7 @@ class Resolver:
             if package is not None and package.exports is not None:
                 return self._exports(package, subpath, where.base, where.conditions)
             if subpath == ".":
-                found = self._load_directory(root, _EXTENSIONS)
+                found = self._load_directory(root, request, _EXTENSIONS)
                 if found is not None:
                     return found
             return os.path.normpath(os.path.join(root, subpath))

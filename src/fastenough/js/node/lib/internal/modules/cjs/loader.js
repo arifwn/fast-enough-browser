@@ -72,6 +72,7 @@ ObjectDefineProperty(Module.prototype, 'parent', {
   set(value) { call(setParent, parents, this, value); },
 });
 
+Module.Module = Module;
 Module._cache = ObjectCreate(null);
 Module._extensions = ObjectCreate(null);
 Module.globalPaths = [];

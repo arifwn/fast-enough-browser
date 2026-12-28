@@ -35,6 +35,9 @@ for (const [name, { tree, requests }] of Object.entries(cases)) {
         name: error.name,
         message: shorten(error.message.split('\nRequire stack:')[0]),
         stack: error.requireStack !== undefined,
+        ...(error.path === undefined ? {} : { path: shorten(error.path) }),
+        ...(error.requestPath === undefined
+          ? {} : { requestPath: shorten(error.requestPath) }),
       };
     }
   });

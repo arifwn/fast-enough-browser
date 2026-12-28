@@ -44,6 +44,7 @@ def test_resolves_as_node(case, make_tree):
                 "name": error.kind,
                 "message": error.message.replace(root, "<root>"),
                 "stack": error.require_stack,
+                **{k: v.replace(root, "<root>") for k, v in error.props.items()},
             }
         want = {k: v for k, v in expected.items() if k not in ("from", "request")}
         if got != want:

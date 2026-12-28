@@ -42,10 +42,20 @@ def test_a_directory_as_main(tree):
     assert run(tree, "dir") == (0, "index\n", "")
 
 
-def test_a_missing_main_file(tree):
-    code, out, err = run(tree, "nope.js")
+@pytest.mark.parametrize(
+    ("main", "resolved"),
+    [("nope.js", "nope.js"), ("./nope.js", "nope.js"), ("dir/../nope.js", "nope.js")],
+)
+def test_a_missing_main_file(tree, main, resolved):
+    code, out, err = run(tree, main)
     assert (code, out) == (1, "")
-    assert f"Cannot find module '{tree}/nope.js'" in err
+    assert f"Cannot find module '{tree}/{resolved}'" in err
+
+
+def test_a_trailing_slash_on_the_main_file(make_tree):
+    # As Node, which normalises the path first: the file wins.
+    root = make_tree({"s.js": "console.log('f')", "s/index.js": "console.log('i')"})
+    assert run(root, "s/") == (0, "f\n", "")
 
 
 def test_a_failing_require(tree):

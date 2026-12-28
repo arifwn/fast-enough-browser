@@ -736,5 +736,21 @@
     "f"
    ]
   ]
+ },
+ "broken_main": {
+  "tree": {
+   "node_modules/b/package.json": "{\"main\":\"missing.js\"}",
+   "run.js": ""
+  },
+  "requests": [
+   [
+    "run.js",
+    "b"
+   ],
+   [
+    "run.js",
+    "./node_modules/b"
+   ]
+  ]
  }
 }
