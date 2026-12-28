@@ -211,6 +211,96 @@ const requiring = {
     'main.mjs': ["import './c.cjs'; export const k = 1;"],
     'c.cjs': ["try { require('./main.mjs'); } catch (e) { console.log(e.code); }"],
   },
+  'top-level await runs nothing': {
+    'main.js': [
+      'const show = (e) => console.log(e.name, e.code, Object.keys(e),',
+      '  e.message.split(__dirname).join("<dir>"),',
+      '  e.requireStack.map((s) => s.slice(__dirname.length)));',
+      "try { require('./t.mjs'); } catch (e) { show(e); }",
+      "try { require('./t.mjs'); } catch (e) { console.log(e.code); }",
+      'console.log(Object.keys(require.cache).length, module.children.length);',
+      "import('./t.mjs').then((ns) => console.log('imported', ns.a));",
+    ],
+    's.mjs': ["console.log('dependency');"],
+    't.mjs': [
+      "import './s.mjs'; console.log('before'); await null;",
+      "console.log('after'); export const a = 1;",
+    ],
+  },
+  'top-level await that import has finished': {
+    'main.js': [
+      ...attempt,
+      "import('./t.mjs').then(() => {",
+      "  attempt('./t.mjs');",
+      "  attempt('./u.mjs');",
+      '});',
+    ],
+    't.mjs': ['await null; export const a = 1;'],
+    'u.mjs': ["import './t.mjs';"],
+  },
+  'top-level await that import is evaluating': {
+    'main.js': [
+      ...attempt,
+      "import('./t.mjs').then(() => console.log('t done'));",
+      "setTimeout(() => { attempt('./t.mjs'); attempt('./e.mjs'); }, 3);",
+    ],
+    't.mjs': ['await new Promise((r) => setTimeout(r, 30));'],
+    'e.mjs': ["console.log('e'); import './t.mjs';"],
+  },
+  'top-level await that import has failed': {
+    'main.js': [
+      ...attempt,
+      "import('./t.mjs').catch((e) => { console.log(e.message); attempt('./t.mjs'); });",
+    ],
+    't.mjs': ["await null; throw new Error('boom');"],
+  },
+  'a cycle through a CommonJS file that import is evaluating': {
+    'main.mjs': ["import x from './c.cjs'; console.log('main', x);"],
+    'c.cjs': [
+      ...attempt,
+      "exports.a = 1; attempt('./e.mjs'); attempt('./e.mjs'); exports.b = 2;",
+      "setTimeout(() => attempt('./e.mjs'), 1);",
+    ],
+    'e.mjs': ["console.log('e'); import v from './c.cjs'; export const w = v;"],
+  },
+  'a cycle through a CommonJS file that require is running': {
+    'main.js': ["require('./c.cjs');"],
+    'c.cjs': [
+      ...attempt,
+      "exports.a = 1; attempt('./e.mjs'); attempt('./e.mjs'); exports.b = 2;",
+      "setTimeout(() => attempt('./e.mjs'), 1);",
+    ],
+    'e.mjs': ["import './s.mjs'; import v from './c.cjs'; export const w = v;"],
+    's.mjs': ["console.log('s');"],
+  },
+  'a cycle found deeper in the graph': {
+    'main.mjs': ["import './c.cjs'; import './d.cjs';"],
+    'd.cjs': [...attempt, "attempt('./e.mjs');"],
+    'c.cjs': [...attempt, "attempt('./e.mjs');"],
+    'e.mjs': ["import './s.mjs'; import './f.mjs'; export const ok = 1;"],
+    'f.mjs': ["export * from './c.cjs';"],
+    's.mjs': ["console.log('s');"],
+  },
+  'a cycle before top-level await': {
+    'main.js': ["require('./c.cjs');"],
+    'c.cjs': [...attempt, "attempt('./e.mjs');"],
+    'e.mjs': ["import './c.cjs'; await 1;"],
+  },
+  'a cycle to ES modules that are being evaluated': {
+    'main.mjs': ["import './a.mjs'; console.log('main');"],
+    'a.mjs': ["import './c.cjs';"],
+    'c.cjs': [
+      ...attempt,
+      "attempt('./e.mjs'); attempt('./a.mjs'); attempt('./main.mjs');",
+    ],
+    'e.mjs': ["import './a.mjs';"],
+  },
+  'a CommonJS file of the graph that has not run yet': {
+    'main.mjs': ["import './c.cjs'; import './d.cjs'; console.log('main');"],
+    'c.cjs': [...attempt, "attempt('./e.mjs'); console.log('c done');"],
+    'd.cjs': ["console.log('d'); exports.d = 1;"],
+    'e.mjs': ["import d from './d.cjs'; export const w = d;"],
+  },
   'required while the graph waits for it': {
     'main.mjs': ["import './c.cjs'; import './f.mjs'; console.log('main');"],
     'c.cjs': ["console.log('c', require('./f.mjs'));"],

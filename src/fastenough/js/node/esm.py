@@ -41,6 +41,9 @@ _DATA_FORMATS = {"text/javascript": "module", "application/json": "json"}
 class EsmLoader:
     """The ES module loader and module map of one runtime."""
 
+    #: The ``host_value`` of ``Module.load`` for a graph that ``require`` loads.
+    FOR_REQUIRE = "require"
+
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
         self.resolver = EsmResolver(runtime.module_resolver())
@@ -50,6 +53,9 @@ class EsmLoader:
         #: Loads that failed, so that they fail again with the same error.
         self._failed: dict[str, Exception] = {}
         self._pending: tuple[js.Object, str] | None = None
+        #: CommonJS modules whose synthetic module is being evaluated, which
+        #: the engine does not show in their ``status``.
+        self._running: set[str] = set()
 
     # The hooks ----------------------------------------------------------
 
@@ -62,7 +68,34 @@ class EsmLoader:
         finish: Any,
     ) -> js.Module:
         url = self.resolve(specifier, self.base_url(referrer.url))
+        if host_value == self.FOR_REQUIRE:
+            self._check_cycle(url, specifier, referrer.url)
         return self.module_for(url, attributes)
+
+    def _check_cycle(self, url: str, specifier: str, referrer_url: str) -> None:
+        """What Node refuses while linking a graph for ``require``: an import
+        of a module that is being evaluated, or of a CommonJS file that is
+        running.
+        """
+        found = self._modules.get(url)
+        if found is not None:
+            if url not in self._running and found[0].status != "evaluating":
+                return
+            kind = "Module"
+        else:
+            if not url.startswith("file:") or self._format(url) != "commonjs":
+                return
+            loader = self.runtime.require_builtin("internal/modules/cjs/loader")
+            running = loader.get("isExecuting")
+            if not self.runtime.realm.call(running, None, url_to_path(url)):
+                return
+            kind = "CommonJS Module"
+        if referrer_url.startswith("file:"):
+            referrer_url = url_to_path(referrer_url)
+        raise self._error(
+            "ERR_REQUIRE_CYCLE_MODULE",
+            f"Cannot import {kind} {specifier} in a cycle. (from {referrer_url})",
+        )
 
     def import_meta(self, module: js.Module) -> dict[str, Any]:
         url = module.url
@@ -389,7 +422,11 @@ class EsmLoader:
             realm = self.runtime.realm
             loader = self.runtime.require_builtin("internal/modules/cjs/loader")
             cjs = loader.get("Module")
-            exports = realm.call(cjs.get("_load"), cjs, path, js.Null, False)
+            self._running.add(url)
+            try:
+                exports = realm.call(cjs.get("_load"), cjs, path, js.Null, False)
+            finally:
+                self._running.discard(url)
             module.set_export("default", exports)
             module.set_export("module.exports", exports)
             self._export(module, exports, names)

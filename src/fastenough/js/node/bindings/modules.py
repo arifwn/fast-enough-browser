@@ -129,41 +129,28 @@ def _require_module(runtime: Runtime) -> Callable[[str], Any]:
     """``require()`` of an ES module, through the ES module loader.
 
     Gives the namespace object, or ``"async"`` or ``"cycle"`` for the loader to
-    throw Node's error. The graph is evaluated from here, a host function, so
-    a chain of ``require`` calls through ES modules nests host calls (the
-    nesting rule), and the engine ends a long one with a ``RangeError``.
+    throw Node's error; nothing of the graph has run then. The graph is
+    evaluated from here, a host function, so a chain of ``require`` calls
+    through ES modules nests host calls (the nesting rule), and the engine
+    ends a long one with a ``RangeError``.
     """
     realm = runtime.realm
-    #: The modules found to have top-level ``await``.
-    waiting: set[str] = set()
     #: What ``require`` gives for a module with a default export.
     facades: dict[str, js.Object] = {}
 
-    def silence(promise: Any) -> None:
-        """Handle ``promise``, so that its rejection is not reported."""
-        ignore = realm.evaluate_script(
-            "(promise) => { promise.then(undefined, () => {}); }",
-            url="node:internal/modules/cjs/silence",
-        )
-        realm.call(ignore, None, promise)
-
-    def evaluate(module: js.Module) -> None:
-        """Load, link and evaluate, all at once."""
-        url = module.url
-        assert url is not None
+    def link(module: js.Module, host_value: Any = None) -> None:
+        """Load and link, if that has not been done."""
         if module.status in ("new", "unlinked"):
-            promise = module.load()
+            promise = module.load(host_value)
             if realm.promise_state(promise) == "rejected":
                 runtime.unhandled.pop(promise, None)
                 raise _failure(runtime, module.load_error)
             module.link()
+
+    def evaluate(module: js.Module) -> None:
+        """Evaluate a linked graph without top-level ``await``, all at once."""
         promise = module.evaluate()
-        state = realm.promise_state(promise)
-        if state == "pending":
-            # A top-level ``await``: what runs later is nobody's to catch.
-            silence(promise)
-            waiting.add(url)
-        elif state == "rejected":
+        if realm.promise_state(promise) == "rejected":
             runtime.unhandled.pop(promise, None)
             raise _failure(runtime, module.error)
 
@@ -179,21 +166,24 @@ def _require_module(runtime: Runtime) -> Callable[[str], Any]:
                 "export const __esModule = true;",
                 url=url,
             )
+            link(module)
             evaluate(module)
             found = facades[url] = module.namespace
         return found
 
     def require_module(filename: str) -> Any:
         url = file_url(os.path.join(runtime.cwd, filename))
-        module = runtime.esm_loader.module_for(url)
-        status = module.status
-        if status in ("linking", "evaluating"):
+        loader = runtime.esm_loader
+        module = loader.module_for(url)
+        if module.status == "linking":
             return "cycle"
-        if status == "evaluating-async" or url in waiting:
+        link(module, loader.FOR_REQUIRE)
+        # Before the status, as Node checks: also once it has been evaluated.
+        if module.is_graph_async():
             return "async"
+        if module.status == "evaluating":
+            return "cycle"
         evaluate(module)
-        if url in waiting:
-            return "async"
         namespace = module.namespace
         if (
             namespace.has("default")

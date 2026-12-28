@@ -23,12 +23,14 @@ const { push, splice, indexOf, join, slice: arraySlice } = Array.prototype;
 const { startsWith, endsWith, slice, split, lastIndexOf } = String.prototype;
 const StringIndexOf = String.prototype.indexOf;
 const { get: parentOf, set: setParent } = WeakMap.prototype;
-const { add: addTo, has: isIn } = WeakSet.prototype;
+const { add: addTo, has: isIn, delete: deleteFrom } = WeakSet.prototype;
 const call = (fn, self, ...args) => ReflectApply(fn, self, args);
 
 const parents = new WeakMap();
 // The modules that are ES modules.
 const esModules = new WeakSet();
+// The modules whose wrapper is running.
+const executing = new WeakSet();
 // The main module, once the program has one.
 let mainModule;
 
@@ -305,10 +307,15 @@ function makeRequireFunction(module) {
 Module.prototype._compile = function _compile(content, filename) {
   const compiled = binding.compile(content, filename);
   const exports = this.exports;
-  return ReflectApply(compiled, exports, [
-    exports, makeRequireFunction(this), this, filename,
-    binding.dirname(filename),
-  ]);
+  call(addTo, executing, this);
+  try {
+    return ReflectApply(compiled, exports, [
+      exports, makeRequireFunction(this), this, filename,
+      binding.dirname(filename),
+    ]);
+  } finally {
+    call(deleteFrom, executing, this);
+  }
 };
 
 Module._extensions['.js'] = function js(module, filename) {
@@ -370,8 +377,17 @@ function makeEvalModule(name) {
   return module;
 }
 
+// Whether the CommonJS file `filename` is running: an ES module loaded by
+// `require` cannot import it then.
+function isExecuting(filename) {
+  const module = Module._cache[filename];
+  return module !== undefined && call(isIn, executing, module);
+}
+
 function runMain(filename) {
   Module._load(filename, null, true);
 }
 
-module.exports = { Module, makeEvalModule, makeRequireFunction, runMain };
+module.exports = {
+  Module, isExecuting, makeEvalModule, makeRequireFunction, runMain,
+};
