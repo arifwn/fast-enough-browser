@@ -17,7 +17,7 @@ from fastenough.utils.progress import ProgressEvent, _reporter
 
 from .driver import drive
 
-__all__ = ["Agent", "ExecutionContext"]
+__all__ = ["Agent", "ExecutionContext", "JobContext"]
 
 #: At most this many steps lie between two looks at whether to report progress.
 REPORT_EVERY = 1000
@@ -59,6 +59,33 @@ class ExecutionContext:
         self.strict = False
         self.node: Any = None
         self.annex_b: Any = ()
+
+
+class _ActiveJob:
+    """A job queued while a script or module was active."""
+
+    __slots__ = ("active", "job")
+
+    def __init__(self, job: Job, active: Any) -> None:
+        self.job = job
+        self.active = active
+
+    def __call__(self) -> Generator[Any, Any, Any]:
+        return self.job()
+
+
+class JobContext(ExecutionContext):
+    """The context a job runs on. ``active`` is the script or module that was
+    active when the job was queued (``sec-hostenqueuepromisejob``), which
+    only ``import()`` can see. It is not ``script``, so that no stack frame
+    names it, and a class of its own, so that calls do not pay for it.
+    """
+
+    __slots__ = ("active",)
+
+    def __init__(self, realm: Any, active: Any) -> None:
+        super().__init__(None, realm)
+        self.active = active
 
 
 def _log_error(error: BaseException) -> None:
@@ -313,6 +340,13 @@ class Agent:
         """Queue a microtask: ``job()`` returns a generator to drive with
         ``realm`` as the current realm.
         """
+        # Imported here: the interpreter modules import each other in a cycle.
+        from .dynamic_import import active_script_or_module
+
+        if self.contexts:
+            active = active_script_or_module(self)
+            if active is not None:
+                job = _ActiveJob(job, active)
         self._microtasks.append((job, realm))
 
     def perform_microtask_checkpoint(
@@ -342,7 +376,8 @@ class Agent:
         queue = self._microtasks
         while queue:
             job, realm = queue.popleft()
-            self.contexts.append(ExecutionContext(None, realm))
+            active = job.active if type(job) is _ActiveJob else None
+            self.contexts.append(JobContext(realm, active))
             thrown = None
             try:
                 yield job()

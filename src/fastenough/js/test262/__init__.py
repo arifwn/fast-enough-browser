@@ -7,9 +7,9 @@ Only ``js.api`` is used, so every engine runs the same way; the engine is the
 :class:`Executor` (:class:`ApiExecutor` for a ``js.api`` engine).
 
 A test flagged ``module`` is compiled as a module whose URL is its path in
-the checkout; what it imports is loaded from the checkout, relative to the
-importer, with one module map for each scenario. A test that needs top-level
-``await`` or ``import()`` is ``unsupported`` until the engine has them.
+the checkout. What a module or a script's ``import()`` asks for is loaded from
+the checkout, relative to the importer (the test's own path for code with no
+URL, such as ``$262.evalScript``'s), with one module map for each scenario.
 
 A test runs in one or two *scenarios*: ``sloppy`` and ``strict`` (with
 ``"use strict";`` before the test's source), or one of them as its flags
@@ -162,14 +162,16 @@ def parse_test(path: str, source: str) -> Case:
 
 @dataclass(frozen=True)
 class Script:
-    """One script to evaluate: its source and the URL errors name. For the
-    test of a ``module`` test, ``module_root`` is the checkout, and ``url``
-    the path of the test in it, which imports are resolved against.
+    """One script to evaluate: its source and the URL errors name. ``root``
+    is the checkout, for the test itself, whose ``url`` is its path in it and
+    what its imports are resolved against; ``module`` says it is a ``module``
+    test.
     """
 
     source: str
     url: str
-    module_root: Path | None = None
+    root: Path | None = None
+    module: bool = False
 
 
 @dataclass
@@ -253,9 +255,9 @@ def _harness(root: Path) -> _Harness:
 
 
 def _scripts(test: Case, scenario: str, root: Path) -> list[Script]:
-    module_root = root if "module" in test.flags else None
+    module = "module" in test.flags
     if "raw" in test.flags:
-        return [Script(test.source, test.path, module_root)]
+        return [Script(test.source, test.path, root, module)]
     harness = _harness(root)
     names = ["assert.js", "sta.js"]
     if "async" in test.flags:
@@ -265,7 +267,7 @@ def _scripts(test: Case, scenario: str, root: Path) -> list[Script]:
     source = test.source
     if scenario == "strict":
         source = '"use strict";\n' + source
-    scripts.append(Script(source, test.path, module_root))
+    scripts.append(Script(source, test.path, root, module))
     return scripts
 
 
@@ -359,9 +361,9 @@ class ApiExecutor:
         try:
             realm = agent.create_realm()
             _install_host(agent, realm, execution.output)
-            modules.realm = realm
+            modules.agent, modules.realm = agent, realm
             for script in scripts:
-                if script.module_root is None:
+                if not script.module:
                     realm.evaluate_script(script.source, url=script.url)
                 else:
                     modules.run(script, execution)
@@ -386,13 +388,17 @@ class ApiExecutor:
 
 
 class _ModuleLoader:
-    """The module hooks of one scenario: imports are files of the checkout,
-    relative to the importer, kept in one module map by path and ``type``.
+    """The module hooks of one scenario: imports, static and ``import()``,
+    are files of the checkout, relative to the importer, kept in one module
+    map by path and ``type``.
     """
 
     def __init__(self, scripts: list[Script]) -> None:
-        self.root = next((s.module_root for s in scripts if s.module_root), None)
+        test = next((s for s in reversed(scripts) if s.root is not None), None)
+        self.root = None if test is None else test.root
+        self.test_url = "" if test is None else test.url
         self.modules: dict[tuple[str, str], Any] = {}
+        self.agent: Any = None
         self.realm: Any = None
 
     def hooks(self) -> Any:
@@ -418,9 +424,8 @@ class _ModuleLoader:
         kind = attributes.get("type", "")
         if kind not in ("", "json"):
             raise errors.TypeError(f"Unsupported module type {kind!r}")
-        path = posixpath.normpath(
-            posixpath.join(posixpath.dirname(referrer.url), specifier)
-        )
+        base = referrer.url or self.test_url
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(base), specifier))
         module = self.modules.get((path, kind))
         if module is None:
             if not specifier.startswith(".") or path.startswith(".."):
@@ -435,7 +440,7 @@ class _ModuleLoader:
 
     def run(self, script: Script, execution: Execution) -> None:
         """Load, link and evaluate the test, noting the phase of what it
-        throws.
+        throws; then run the jobs, so that a top-level ``await`` finishes.
         """
         execution.phase = "parse"
         module = self.realm.compile_module(script.source, url=script.url)
@@ -447,6 +452,7 @@ class _ModuleLoader:
         module.link()
         execution.phase = "runtime"
         module.evaluate()
+        self.agent.perform_microtask_checkpoint()
         if module.error is not None:
             raise module.error
 

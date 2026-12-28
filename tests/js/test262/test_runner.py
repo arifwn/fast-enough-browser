@@ -339,3 +339,55 @@ def test_module_async(checkout):
 def test_top_level_await(checkout):
     result = run_module_test(checkout, ("", ""), "await 1;\n")
     assert (result.outcome, result.message) == ("pass", "")
+
+
+def run_script_test(checkout, body, **files):
+    """The two scenarios of an async script test."""
+    from fastenough.js import get_engine
+    from fastenough.js.test262 import ApiExecutor
+
+    (checkout / "harness" / "doneprintHandle.js").write_text(
+        "function $DONE(e) { print(e ? 'Test262:AsyncTestFailure:' + e "
+        ": 'Test262:AsyncTestComplete'); }\n"
+    )
+    for name, text in files.items():
+        (checkout / "test" / "language" / f"{name}.js").write_text(text)
+    path = write(checkout, "s.js", "flags: [async]", body)
+    return run_test(checkout, path, ApiExecutor(get_engine()))
+
+
+@pytest.mark.parametrize(
+    "specifier",
+    [
+        "import('./a_FIXTURE.js')",
+        "eval('import(\"./a_FIXTURE.js\")')",
+        "$262.evalScript('import(\"./a_FIXTURE.js\")')",
+        "Function('return import(\"./a_FIXTURE.js\")')()",
+    ],
+)
+def test_import_from_a_script_loads_fixtures(checkout, specifier):
+    results = run_script_test(
+        checkout,
+        f"{specifier}.then(ns => {{ if (ns.x !== 1) throw new Error(); $DONE(); }}, "
+        "$DONE);\n",
+        a_FIXTURE="export let x = 1;\n",
+    )
+    assert [r.outcome for r in results] == ["pass", "pass"], results
+
+
+def test_import_of_a_missing_file_from_a_script_rejects(checkout):
+    results = run_script_test(
+        checkout,
+        "import('./none.js').then($DONE, e => $DONE(e.name === 'TypeError' "
+        "? undefined : e));\n",
+    )
+    assert [r.outcome for r in results] == ["pass", "pass"], results
+
+
+def test_module_that_fails_after_an_await(checkout):
+    result = run_module_test(
+        checkout,
+        ("", "\nnegative:\n  phase: runtime\n  type: TypeError"),
+        "await 1;\nawait Promise.reject(new TypeError());\n",
+    )
+    assert (result.outcome, result.message) == ("pass", "")

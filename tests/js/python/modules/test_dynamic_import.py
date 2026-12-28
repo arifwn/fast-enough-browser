@@ -215,8 +215,26 @@ def test_a_function_called_from_a_job_keeps_its_scripts_url(host):
     assert host.log() == "b"
 
 
-def test_an_eval_called_by_the_engine_has_the_realm(host):
-    host.run("Promise.resolve('import(\"/app/b.mjs\")').then(eval)")
+def test_a_job_has_the_script_that_queued_it(host):
+    host.run("Promise.resolve('import(\"./b.mjs\")').then(eval)", url="/app/q.js")
+    assert [r.url for r in host.referrers] == ["/app/q.js"]
+    assert host.log() == "b"
+
+
+def test_a_job_queued_by_a_job_keeps_it(host):
+    host.run(
+        "Promise.resolve().then(() => 0).then(() => 'import(\"./b.mjs\")').then(eval)",
+        url="/app/q.js",
+    )
+    assert [r.url for r in host.referrers] == ["/app/q.js"]
+
+
+def test_a_job_the_host_queued_has_the_realm(host):
+    promise, resolve, _ = host.realm.create_promise()
+    host.realm.global_object.set("p", promise)
+    host.realm.evaluate_script("p.then(eval)", url="/app/q.js")
+    resolve('import("/app/b.mjs")')
+    host.agent.perform_microtask_checkpoint()
     assert [r.url for r in host.referrers] == [None]
     assert host.log() == "b"
 

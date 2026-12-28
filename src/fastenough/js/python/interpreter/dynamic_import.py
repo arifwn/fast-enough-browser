@@ -4,8 +4,9 @@ Owned by the js-import step of JS round 3's second wave.
 
 The referrer is what ``GetActiveScriptOrModule`` gives: the module record of
 module code, else the script's record wrapped in a :class:`ScriptReferrer`,
-else one for the realm (no script or module is running). Code from ``eval``
-has the referrer of its caller (:class:`EvalRecord`).
+else one for the realm (no script or module is running). A job has the one that
+was active when it was queued (``JobContext``). Code from ``eval`` has the
+referrer of its caller (:class:`EvalRecord`).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from fastenough.js.python.runtime.promises import (
 )
 from fastenough.js.python.runtime.surrounding import current_realm
 
+from .agent import JobContext
 from .core import ScriptRecord, evaluate
 
 __all__ = ["EvalRecord", "active_script_or_module", "import_call"]
@@ -64,6 +66,8 @@ def active_script_or_module(agent: Any) -> Any:
     for context in reversed(agent.contexts):
         script = context.script
         if script is None:
+            if type(context) is JobContext and context.active is not None:
+                return context.active
             continue
         kind = type(script)
         if kind is EvalRecord:

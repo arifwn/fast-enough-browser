@@ -38,7 +38,7 @@ class Script(Protocol):
     """The referrer of an ``import()`` that is not in module code, as the load
     hook gets it: a script (from ``evaluate_script``, or the script that called
     ``eval``) or, with a ``url`` of ``None``, a realm with no script or module
-    running (an ``import()`` in a job that only engine code started). Handles
+    running (an ``import()`` in a job that the host queued). Handles
     of one script are equal and hash alike.
     """
 

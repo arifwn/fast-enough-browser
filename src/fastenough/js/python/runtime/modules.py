@@ -525,7 +525,7 @@ def resolution_error(
 
 class GraphLoadingState:
     """A GraphLoadingState Record, with a plain completion callback where the
-    specification has a promise (wave 2 may make a capability from it).
+    specification has a promise (the caller makes one if it needs it).
 
     ``InnerModuleLoading`` is done with a stack of ``(module, requests)``
     frames: a host that finishes a load at once only pushes a frame, which
