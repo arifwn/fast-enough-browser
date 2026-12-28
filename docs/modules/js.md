@@ -524,6 +524,8 @@ fastenough/js/
     cli.py            the command line, read as Node reads its own
     runtime.py        Runtime: the agent, realm, built-ins and bindings
     errors.py         Node's system errors (ENOENT and the like) for bindings
+    resolve.py        Node's module resolution (require, package.json exports)
+    loop.py           Node's event loop: timers, immediates, nextTick, microtasks
     bindings/         NAME.py: the host functions internalBinding('NAME') gives
     lib/              Node's built-in modules in JS (path.js, internal/*.js)
 ```
@@ -639,7 +641,7 @@ These five core built-in modules ship in `src/fastenough/js/node/lib/` with nati
 - **`fs`** (`lib/fs.js`, `bindings/fs.py`): synchronous API only (`readFileSync`, `writeFileSync`, `appendFileSync`, `existsSync`, `accessSync`, `statSync`, `lstatSync`, `fstatSync`, `readdirSync`, `mkdirSync`, `mkdtempSync`, `rmSync`, `rmdirSync`, `unlinkSync`, `renameSync`, `copyFileSync`, `realpathSync`, `realpathSync.native`, `readlinkSync`, `symlinkSync`, `linkSync`, `chmodSync`, `utimesSync`, `truncateSync`, `ftruncateSync`, `openSync`, `closeSync`, `readSync`, `writeSync`, `fsyncSync`, `Stats`, `Dirent`, `constants`). Accepts string paths, `Buffer`s, and objects with `href` and `protocol === 'file:'`. Reports system errors through `errors.system_error` with Node's syscall names and libuv descriptions.
 - **`os`** (`lib/os.js`, `bindings/os.py`): `EOL`, `platform`, `type`, `release`, `arch`, `homedir` (reading `runtime.env['HOME']` first on POSIX), `tmpdir` (over `runtime.env`), `hostname`, `cpus`, `availableParallelism`, `totalmem`, `freemem`, `uptime`, `loadavg`, `endianness`, `userInfo`, `networkInterfaces`, `constants`, `devNull`, `machine`, and `version`.
 
-Known differences from Node 26.15.0 (oracle tests ran against `node` v26.14.0):
+Known differences from Node 26.15.0:
 
 - **Shared `internal/errors.js` formatting**: Base `ERR_INVALID_ARG_TYPE` formats capitalized class names (`EventEmitter`, `EventTarget`, `Buffer`, `Uint8Array`, `AbortSignal`, `URL`) with `"of type"` / `"one of type"` instead of Node's `"an instance of"`; Base `ERR_INVALID_ARG_VALUE` formats values with `String(value)` rather than `util.inspect`, so empty buffers print `""` instead of `"<Buffer >"` and null bytes stay `\0` instead of `\x00`; Base `ERR_OUT_OF_RANGE` formats BigInts without `_` digit separators.
 - **`events`**: `EventEmitter.captureRejections` is a validated boolean property only (async listener rejections are not captured); `events.on`, `addAbortListener`, `usingDomains` domain integration, and `EventEmitterAsyncResource` are omitted; `ERR_UNHANDLED_ERROR` falls back to `String(err)` for non-Error objects until `util.inspect` is available; `events.once` checks `globalThis.AbortSignal` when present and otherwise validates `{ aborted, addEventListener }` on `options.signal` so it works before `AbortSignal` is added.
@@ -662,6 +664,7 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 - `js.python.runtime` and `js.python.builtins`: the object model, the abstract operations, realms, environments, `Proxy`, and the built-ins.
 - `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery, promises seen from the host (`create_promise`, `promise_state`, `promise_result`), and modules (`compile_module`, `create_json_module`, `create_synthetic_module`, the load hook).
 - `js.test262`: the runner, for any engine of `js.api`.
+- `js.node` (round 4, wave 1): CommonJS `require` with Node's resolution, `util`, `console`, `process`, timers and the event loop, `events`, `path`, `Buffer`, synchronous `fs` and `os`; `semver` and `minimist` give Node 26.15.0's output. ES modules from files, `require()` of ES modules, the REPL and `marked` are wave 2.
 
 ## Roadmap
 
@@ -669,7 +672,7 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests (done).
 3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, the ES2025 built-ins without promises and typed arrays, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (done).
 4. Generators, promises and ES modules (done); async functions, async generators, `for await`, top-level `await` and `import()`, and typed arrays, `ArrayBuffer` and `DataView` with binary data in `js.api` (done).
-5. `js.node`, first set of modules, and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
+5. `js.node`, first set of modules (wave 1 done: CommonJS, `util`, `console`, `process`, the loop, `events`, `path`, `Buffer`, `fs`, `os`; wave 2: ES modules from files, the REPL), and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
 6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
 7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.
 8. Workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
