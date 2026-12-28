@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastenough.js.api.values import Null, Undefined
-from fastenough.js.python.interpreter.core import ScriptRecord
+from fastenough.js.python.interpreter.dynamic_import import EvalRecord
 from fastenough.js.python.interpreter.functions import (
     ESAsyncFunction,
     ESAsyncGeneratorFunction,
@@ -101,7 +101,7 @@ def _create_dynamic_function(args: list[Any], new_target: Any, kind: str) -> Any
     if new_target is Undefined:
         new_target = realm.intrinsics[name]
     prototype = yield get_prototype_from_constructor(new_target, fallback)
-    cx = SimpleNamespace(realm=realm, script=ScriptRecord(realm, source, ""))
+    cx = SimpleNamespace(realm=realm, script=EvalRecord(realm, source, ""))
     env = realm.intrinsics["%GlobalEnv%"]
     function = function_class(prototype, node, cx, env, None)
     set_function_length(function, function_info(node).length)

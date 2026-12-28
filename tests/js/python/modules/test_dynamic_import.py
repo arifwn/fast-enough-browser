@@ -208,6 +208,14 @@ def test_a_function_made_by_eval_keeps_its_referrer_in_a_job(host):
     assert [r.url for r in host.referrers] == ["/app/define.js"]
 
 
+def test_a_function_made_by_function_keeps_its_referrer_in_a_job(host):
+    host.run(
+        "globalThis.f = Function('return import(\"./b.mjs\")')", url="/app/define.js"
+    )
+    host.run("Promise.resolve().then(f)", url="/elsewhere/call.js")
+    assert [r.url for r in host.referrers] == ["/app/define.js"]
+
+
 def test_a_function_called_from_a_job_keeps_its_scripts_url(host):
     host.run("globalThis.f = () => import('./b.mjs')", url="/app/x.js")
     host.run("Promise.resolve().then(f)", url="/other/y.js")

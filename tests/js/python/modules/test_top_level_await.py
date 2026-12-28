@@ -142,17 +142,7 @@ GRAPHS = {
 }
 
 
-#: ``for await`` is a later step of async support than ``await`` itself.
-PARAMETERS = [
-    pytest.param(
-        *graph,
-        id=name,
-        marks=[pytest.mark.xfail(raises=NotImplementedError, strict=False)]
-        if name == "for await"
-        else [],
-    )
-    for name, graph in GRAPHS.items()
-]
+PARAMETERS = [pytest.param(*graph, id=name) for name, graph in GRAPHS.items()]
 
 
 @pytest.mark.parametrize(("sources", "expected"), PARAMETERS)

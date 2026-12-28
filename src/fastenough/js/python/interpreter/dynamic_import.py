@@ -45,7 +45,7 @@ __all__ = ["EvalRecord", "active_script_or_module", "import_call"]
 
 
 class EvalRecord(ScriptRecord):
-    """The Script Record of ``eval`` code, which keeps the script or module
+    """The Script Record of ``eval`` and ``Function`` code, which keeps the script or module
     that was active when ``eval`` was called (``sec-performeval`` gives the
     eval context its caller's ``ScriptOrModule``; the functions it makes keep
     it too).
@@ -77,11 +77,6 @@ def active_script_or_module(agent: Any) -> Any:
         module = getattr(script, "module", None)  # a ``ModuleScript``
         if module is not None:
             return module
-        # ``Function`` code (``builtins/function.py`` gives it the URL ""):
-        # the specification keeps the script that called ``Function``, which
-        # this record does not say, so the caller's is taken.
-        if script.url == "":
-            continue
         return script
     return None
 
