@@ -1,0 +1,82 @@
+{
+ "named function": {
+  "code": "function f() { return new Error('boom').stack }\nf()",
+  "node": "Error: boom\n    at f (case.js:1:23)\n    at case.js:2:1"
+ },
+ "constructor and methods": {
+  "code": "class Foo { constructor() { this.s = new Error('c').stack } bar() { return new Error('m').stack } static st() { return new Error('s').stack } get g() { return new Error('g').stack } #p() { return new Error('p').stack } q() { return this.#p() } }\n[new Foo().s, new Foo().bar(), Foo.st(), new Foo().g, new Foo().q()].join('\\n')",
+  "node": "Error: c\n    at new Foo (case.js:1:38)\n    at case.js:2:2\nError: m\n    at Foo.bar (case.js:1:76)\n    at case.js:2:25\nError: s\n    at Foo.st (case.js:1:120)\n    at case.js:2:36\nError: g\n    at get g (case.js:1:160)\n    at case.js:2:52\nError: p\n    at #p (case.js:1:197)\n    at Foo.q (case.js:1:240)\n    at case.js:2:65"
+ },
+ "object methods": {
+  "code": "const o = { baz() { return new Error('o').stack }, q: function () { return new Error('q').stack }, 'a b': () => new Error('ab').stack };\n[o.baz(), o.q(), o['a b']()].join('\\n')",
+  "node": "Error: o\n    at Object.baz (case.js:1:28)\n    at case.js:2:4\nError: q\n    at Object.q (case.js:1:76)\n    at case.js:2:13\nError: ab\n    at a b (case.js:1:113)\n    at case.js:2:26"
+ },
+ "anonymous": {
+  "code": "[(() => new Error('a').stack)(), (function () { return new Error('b').stack })()].join('\\n')",
+  "node": "Error: a\n    at case.js:1:9\n    at case.js:1:30\nError: b\n    at case.js:1:56\n    at case.js:1:79"
+ },
+ "receivers": {
+  "code": "var K = function () { return new Error('k').stack };\n[K.call(5), K.call({}), K.call([]), K.call('s')].join('\\n')",
+  "node": "Error: k\n    at Number.K (case.js:1:30)\n    at case.js:2:4\nError: k\n    at Object.K (case.js:1:30)\n    at case.js:2:15\nError: k\n    at Array.K (case.js:1:30)\n    at case.js:2:27\nError: k\n    at String.K (case.js:1:30)\n    at case.js:2:39"
+ },
+ "construct": {
+  "code": "function N() { this.s = new Error('n').stack }\nnew N().s",
+  "node": "Error: n\n    at new N (case.js:1:25)\n    at case.js:2:1"
+ },
+ "subclass errors": {
+  "code": "class T extends Error { constructor() {\n  super('t') } }\nclass E2 extends Error {}\n[new T().stack, new E2('e2').stack].join('\\n')",
+  "node": "Error: t\n    at case.js:4:2\nError: e2\n    at case.js:4:17"
+ },
+ "engine errors": {
+  "code": "const out = [];\nfor (const f of [() => null.x, () => undefined.foo(), () => ({}).b.c, () => nothing]) {\n  try { f() } catch (e) { out.push(e.stack.split('\\n').slice(1, 3).join()) }\n}\nout.join('\\n')",
+  "node": "    at case.js:2:29,    at case.js:3:9\n    at case.js:2:48,    at case.js:3:9\n    at case.js:2:68,    at case.js:3:9\n    at case.js:2:77,    at case.js:3:9"
+ },
+ "throw site": {
+  "code": "function thr() {\n  throw new Error('x')\n}\nfunction g() { return 1 }\nfunction u() { thr(g()) }\ntry { u() } catch (e) { e.stack }",
+  "node": "Error: x\n    at thr (case.js:2:9)\n    at u (case.js:5:16)\n    at case.js:6:7"
+ },
+ "read late": {
+  "code": "const e = new Error('a'); e.message = 'b';\nconst f = new TypeError('x'); f.stack; f.message = 'y';\n[e.stack.split('\\n')[0], f.stack.split('\\n')[0]].join()",
+  "node": "Error: b,TypeError: x"
+ },
+ "set": {
+  "code": "const e = new Error('d'); e.stack = 5;\nconst d = Object.getOwnPropertyDescriptor(e, 'stack');\n[e.stack, typeof d.get, typeof d.set, d.enumerable, d.configurable].join()",
+  "node": "5,function,function,false,true"
+ },
+ "shape": {
+  "code": "const e = new Error('m'); const d = Object.getOwnPropertyDescriptor(e, 'stack');\nconst child = Object.create(e);\n[Object.getOwnPropertyNames(e), 'stack' in Error.prototype, child.stack === e.stack, d.get.call({}), d.set.call({}, 1), d.get === Object.getOwnPropertyDescriptor(new RangeError(), 'stack').get].join()",
+  "node": "stack,message,false,true,,,true"
+ },
+ "limit": {
+  "code": "function a() { b() } function b() { c() } function c() { out.push(new Error('l').stack) }\nconst out = [];\nfor (const n of [2, 0, -1, NaN, 1.7, 'a']) { Error.stackTraceLimit = n; a() }\nout.map(String).join('|')",
+  "node": "Error: l\n    at c (case.js:1:67)\n    at b (case.js:1:37)|Error: l|Error: l|Error: l|Error: l\n    at c (case.js:1:67)|undefined"
+ },
+ "limit property": {
+  "code": "const d = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit');\nJSON.stringify([d, Error.captureStackTrace.length, Error.captureStackTrace.name])",
+  "node": "[{\"value\":10,\"writable\":true,\"enumerable\":true,\"configurable\":true},2,\"captureStackTrace\"]"
+ },
+ "no limit": {
+  "code": "delete Error.stackTraceLimit;\nconst e = new Error('x'); const o = {}; Error.captureStackTrace(o);\n[Object.getOwnPropertyNames(e), e.stack, o.stack, Object.getOwnPropertyNames(o)].join()",
+  "node": "stack,message,,,stack"
+ },
+ "capture": {
+  "code": "const o = { name: 'N', message: 'M' };\nfunction h() { Error.captureStackTrace(o, h) }\nfunction k() { h() }\nk(); o.name = 'Z'; const p = {}; Error.captureStackTrace(p);\n[o.stack, p.stack, Object.keys(o), Object.getOwnPropertyNames(p)].join('\\n')",
+  "node": "Z: M\n    at k (case.js:3:16)\n    at case.js:4:1\nError\n    at case.js:4:40\nname,message\nstack"
+ },
+ "capture not on stack": {
+  "code": "const o = {}; Error.captureStackTrace(o, function nothere() {}); o.stack",
+  "node": "Error"
+ },
+ "capture errors": {
+  "code": "const out = [];\nfor (const v of [1, undefined, new Proxy({}, {}), Object.preventExtensions({})]) {\n  try { Error.captureStackTrace(v) } catch (e) { out.push(e.name + ': ' + e.message) }\n}\nout.join('\\n')",
+  "node": "TypeError: invalid_argument\nTypeError: invalid_argument\nTypeError: invalid_argument\nTypeError: Cannot define property stack, object is not extensible"
+ },
+ "header throws": {
+  "code": "const e = new Error('x'); e.name = { toString() { throw 'bad' } };\nlet r; try { e.stack } catch (t) { r = t }\nr",
+  "node": "bad"
+ },
+ "constructor error": {
+  "code": "Object.getOwnPropertyNames(new AggregateError([1], 'ag')).join()",
+  "node": "stack,message,errors"
+ }
+}

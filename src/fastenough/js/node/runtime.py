@@ -34,6 +34,8 @@ from typing import Any, TextIO
 
 import fastenough.js.api as js
 
+from .loop import EventLoop
+
 __all__ = ["NODE_VERSION", "ProcessExit", "Runtime"]
 
 #: The Node version whose behaviour ``js.node`` follows (``process.version``
@@ -82,14 +84,16 @@ class Runtime:
         self.stdin = stdin if stdin is not None else sys.stdin
         self.stdout = stdout if stdout is not None else sys.stdout
         self.stderr = stderr if stderr is not None else sys.stderr
-        #: Rejected promises without a handler, in order (the CLI reports
-        #: them; ``process``'s ``unhandledRejection`` takes this over).
+        #: Rejected promises without a handler, in order (the loop reports
+        #: them, or gives them to ``unhandledRejection``).
         self.unhandled: dict[Any, None] = {}
         self.hooks = js.HostHooks(promise_rejection_tracker=self._track)
         self.agent = js.get_engine(engine).create_agent(limits=limits, hooks=self.hooks)
         self.realm = self.agent.create_realm()
         self._bindings: dict[str, js.Object] = {}
         self._internal = self._bootstrap()
+        self.loop = EventLoop(self)
+        self.agent.set_error_reporter(self.loop.report_error)
 
     # Bindings and built-ins -------------------------------------------
 
@@ -188,11 +192,11 @@ class Runtime:
             source = "//" + source[2:]
         self.realm.evaluate_script(source, url=path)
 
-    def run_loop(self) -> None:
-        """Run until there is nothing left to do. Until Node's event loop
-        exists (js-node-process), that is one microtask checkpoint.
+    def run_loop(self) -> int:
+        """Run Node's event loop until there is nothing left to do; the exit
+        status (``loop.py``).
         """
-        self.agent.perform_microtask_checkpoint()
+        return self.loop.run()
 
     # Host hooks ---------------------------------------------------------
 

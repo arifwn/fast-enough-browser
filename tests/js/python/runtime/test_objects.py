@@ -382,7 +382,7 @@ def test_errors_and_species_constructor(realm, run):
     run(operations.create_data_property(options, "cause", "why"))
     error = run(type_error.call(Undefined, [Undefined, options]))
     assert run(error.get("cause", error)) == "why"
-    assert run(error.own_property_keys()) == ["cause"]
+    assert run(error.own_property_keys()) == ["stack", "cause"]  # as in V8
     obj = new(realm)
     assert run(operations.species_constructor(obj, "default")) == "default"
 

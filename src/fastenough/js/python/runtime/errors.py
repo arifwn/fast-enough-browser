@@ -12,6 +12,7 @@ from typing import Any
 from fastenough.js.api.strings import to_code_units
 
 from .completion import JSThrow
+from .error_stack import define_stack, stack_property
 from .objects import ErrorObject
 from .surrounding import current_realm
 
@@ -35,6 +36,8 @@ def make_error(name: str, message: str | None, realm: Any = None) -> ErrorObject
     if realm is None:
         realm = current_realm()
     error = ErrorObject(realm.intrinsics[f"%{name}.prototype%"])
+    if define_stack(error, realm) is not None:
+        error.properties["stack"] = stack_property(realm)
     if message is not None:
         error.define_hidden("message", to_code_units(message))
     return error

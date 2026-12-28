@@ -87,6 +87,8 @@ E('ERR_NOT_SUPPORTED_YET',
 // js-node-modules.
 
 // js-node-runtime.
+E('ERR_CONSOLE_WRITABLE_STREAM',
+  'Console expects a writable stream instance for %s', TypeError);
 
 // js-node-lib.
 E('ERR_UNHANDLED_ERROR', (err = undefined) => {

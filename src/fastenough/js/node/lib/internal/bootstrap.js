@@ -81,6 +81,15 @@ function requireBuiltin(id) {
 // section; never reorder another step's.
 const lazyGlobals = [
   // js-node-runtime: console, process, timers, queueMicrotask.
+  ['console', 'console', null],
+  ['process', 'process', null],
+  ['setTimeout', 'timers', 'setTimeout'],
+  ['setInterval', 'timers', 'setInterval'],
+  ['setImmediate', 'timers', 'setImmediate'],
+  ['clearTimeout', 'timers', 'clearTimeout'],
+  ['clearInterval', 'timers', 'clearInterval'],
+  ['clearImmediate', 'timers', 'clearImmediate'],
+  ['queueMicrotask', 'internal/process/microtask', null],
   // js-node-lib: Buffer.
   ['Buffer', 'buffer', 'Buffer'],
   ['atob', 'buffer', 'atob'],
