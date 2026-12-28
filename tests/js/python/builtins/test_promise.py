@@ -157,6 +157,67 @@ log(Promise.resolve(p) === p);""",
 Promise.resolve().then(() => log('c')).then(() => log('d'));""",
         ["a", "c", "nested", "b", "d"],
     ),
+    "catch": (
+        """Promise.reject('x').catch(e => { log('caught ' + e); return 'y'; }).then(v => log(v));
+Promise.resolve().then(() => log(1)).then(() => log(2)).then(() => log(3));""",
+        ["caught x", "1", "y", "2", "3"],
+    ),
+    "finally_passes_the_value_and_waits": (
+        """Promise.resolve('v').finally(() => { log('finally'); return new Promise(r => r('ignored')); }).then(v => log(v));
+Promise.resolve().then(() => log(1)).then(() => log(2)).then(() => log(3)).then(() => log(4)).then(() => log(5)).then(() => log(6));""",
+        ["finally", "1", "2", "3", "v", "4", "5", "6"],
+    ),
+    "finally_on_rejection": (
+        """Promise.reject('r').finally(x => log('finally ' + x)).catch(e => log(e));
+Promise.resolve().then(() => log(1)).then(() => log(2)).then(() => log(3)).then(() => log(4));""",
+        ["finally undefined", "1", "2", "3", "r", "4"],
+    ),
+    "finally_throwing_replaces": (
+        """Promise.resolve(1).finally(() => { throw 'f'; }).catch(e => log(e));""",
+        ["f"],
+    ),
+    "all": (
+        """Promise.all([Promise.resolve(1), 2, { then(f) { f(3); } }]).then(a => log(a.join()));
+Promise.resolve().then(() => log('t1')).then(() => log('t2')).then(() => log('t3'));
+Promise.all([]).then(a => log('empty ' + a.length));""",
+        ["t1", "empty 0", "t2", "1,2,3", "t3"],
+    ),
+    "all_rejects_with_the_first": (
+        """Promise.all([Promise.resolve(1), Promise.reject('two'), Promise.reject('three')]).catch(e => log(e));""",
+        ["two"],
+    ),
+    "all_settled": (
+        """Promise.allSettled([1, Promise.reject(2)]).then(a => log(JSON.stringify(a)));""",
+        ['[{"status":"fulfilled","value":1},{"status":"rejected","reason":2}]'],
+    ),
+    "any": (
+        """Promise.any([Promise.reject(1), Promise.resolve('ok')]).then(v => log(v));
+Promise.any([Promise.reject(1), Promise.reject(2)]).catch(e => log(e.constructor.name + ' ' + e.errors.join()));""",
+        ["ok", "AggregateError 1,2"],
+    ),
+    "race": (
+        """Promise.race([new Promise(() => {}), Promise.resolve('b'), 'c']).then(v => log(v));
+Promise.race(['first', Promise.resolve('second')]).then(v => log(v));""",
+        ["b", "first"],
+    ),
+    "try_and_with_resolvers": (
+        """Promise.try((a, b) => { log('called'); return a + b; }, 1, 2).then(v => log(v));
+Promise.try(() => { throw 'thrown'; }).catch(e => log(e));
+var w = Promise.withResolvers(); w.promise.then(v => log(v)); w.resolve('resolved'); log(Object.keys(w).join());""",
+        ["called", "promise,resolve,reject", "3", "thrown", "resolved"],
+    ),
+    "all_calls_resolve_and_then": (
+        """var p = class extends Promise { static resolve(x) { log('resolve ' + x); return super.resolve(x); } };
+p.all([1, 2]).then(a => log(a.join()));
+log('sync');""",
+        ["resolve 1", "resolve 2", "sync", "1,2"],
+    ),
+    "combinators_close_the_iterator": (
+        """var it = { [Symbol.iterator]() { return { next() { return { value: 1, done: false }; }, return() { log('return'); return {}; } }; } };
+Promise.resolve = () => { throw 'bad'; };
+Promise.all(it).catch(e => log('rejected ' + e));""",
+        ["return", "rejected bad"],
+    ),
 }
 
 
@@ -279,6 +340,112 @@ def test_promises_of_two_realms_work_together():
     Promise.resolve(p).then(log);
     """
     assert s.drain(code) == ["false", "v"]
+
+
+# The statics, catch and finally
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("Promise.all.length", 1.0),
+        ("Promise.try.length", 1.0),
+        ("Promise.withResolvers.length", 0.0),
+        ("Promise.prototype.catch.length", 1.0),
+        ("Promise.prototype.finally.name", "finally"),
+    ],
+)
+def test_names_and_lengths_of_the_rest(expression, expected):
+    assert Script().run(expression) == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["all", "allSettled", "any", "race", "try", "withResolvers", "reject"]
+)
+def test_statics_need_a_constructor(name):
+    with pytest.raises(js.ThrownError) as error:
+        Script().run(f"Promise.{name}.call(1, [])")
+    assert error.value.name == "TypeError"
+
+
+@pytest.mark.parametrize("name", ["all", "allSettled", "any", "race"])
+def test_a_non_iterable_rejects(name):
+    s = Script()
+    code = f"Promise.{name}(1).then(null, e => log(e instanceof TypeError))"
+    assert s.drain(code) == ["true"]
+
+
+def test_an_any_rejection_is_an_aggregate_error():
+    s = Script()
+    code = """
+    Promise.any([]).then(null, e => {
+      log(e instanceof AggregateError);
+      log(Object.keys(e).length);
+      log(e.errors.length);
+    });
+    """
+    assert s.drain(code) == ["true", "0", "0"]
+
+
+def test_an_element_function_counts_once():
+    s = Script()
+    code = """
+    var twice = { then(f) { f(1); f(2); } };
+    Promise.all([twice, 3]).then(a => log(a.join()));
+    """
+    assert s.drain(code) == ["1,3"]
+
+
+def test_subclass_methods_give_subclass_promises():
+    s = Script()
+    code = """
+    class P extends Promise {}
+    for (const p of [P.resolve(1), P.reject(2), P.all([]), P.race([]),
+                     P.allSettled([]), P.any([1]), P.try(() => 1),
+                     P.withResolvers().promise, P.resolve(1).finally(() => 0),
+                     P.resolve(1).catch(x => x)]) {
+      log(p instanceof P);
+      p.catch(() => {});
+    }
+    """
+    assert s.drain(code) == ["true"] * 10
+
+
+def test_try_does_not_wrap_a_promise():
+    # The current specification and test262; Node v26.15.0 still wraps.
+    assert Script().run("var p = Promise.resolve(); Promise.try(() => p) === p")
+
+
+def test_statics_of_another_realm_use_its_promise():
+    s = Script()
+    other = s.agent.create_realm()
+    s.realm.global_object.set("theirs", other.global_object.get("Promise"))
+    code = """
+    theirs.all([1]).then(a => { log(a instanceof Array); log(a.join()); });
+    log(theirs.all([]) instanceof theirs);
+    """
+    assert s.drain(code) == ["true", "false", "1"]
+
+
+ENDLESS_ITERATOR = """
+var it = { [Symbol.iterator]() { return { next() { return { value: 1 }; } }; } };
+"""
+
+
+@pytest.mark.parametrize("name", ["all", "allSettled", "any", "race"])
+def test_an_endless_iterator_stops_at_the_budget(name):
+    s = Script(steps=20_000)
+    with pytest.raises(js.Terminated):
+        s.run(ENDLESS_ITERATOR + f"Promise.{name}(it)")
+
+
+def test_an_endless_iterator_stops_at_an_interrupt():
+    s = Script()
+    s.realm.global_object.set("stop", s.realm.host_function(s.agent.interrupt))
+    code = "var n = 0; " + ENDLESS_ITERATOR
+    code += "Promise.resolve = x => { if (++n > 50) stop(); return new Promise(() => {}); };"
+    with pytest.raises(js.Terminated):
+        s.run(code + "Promise.all(it)")
 
 
 # Hooks
