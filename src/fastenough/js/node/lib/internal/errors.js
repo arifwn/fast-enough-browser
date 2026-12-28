@@ -192,5 +192,6 @@ E('ERR_UNKNOWN_FILE_EXTENSION', '%s', TypeError);
 E('ERR_UNKNOWN_MODULE_FORMAT', '%s', RangeError);
 E('ERR_UNSUPPORTED_ESM_URL_SCHEME', '%s');
 E('ERR_INVALID_URL', '%s', TypeError);
+E('ERR_EVAL_ESM_CANNOT_PRINT', '%s');
 
 module.exports = { codes, E, describeReceived };

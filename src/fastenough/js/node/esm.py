@@ -32,6 +32,9 @@ if TYPE_CHECKING:
 
 __all__ = ["EsmLoader"]
 
+#: What the parser says of code that needs a module.
+_MODULE_SYNTAX = ("module's top level", "'import.meta' is only allowed")
+
 _DATA_FORMATS = {"text/javascript": "module", "application/json": "json"}
 
 
@@ -212,7 +215,9 @@ class EsmLoader:
         else:
             text = self._read(url_to_path(url))
         if format_ == "commonjs":
-            return self._commonjs(url, url_to_path(url), text)
+            path = url_to_path(url)
+            detected = self._probe(url, path, text)
+            return detected or self._commonjs(url, path, text)
         self.runtime.loop.sources[url] = text
         realm = self.runtime.realm
         if format_ == "json":
@@ -237,6 +242,113 @@ class EsmLoader:
 
             throw_system_error(self.runtime, error, "open", path)
         return data.decode("utf-8", "replace").removeprefix("\ufeff")
+
+    # Syntax detection ---------------------------------------------------
+
+    def is_typeless(self, path: str) -> bool:
+        """Whether the syntax of ``path`` decides what it is: ``.js`` (or no
+        extension) with no ``type`` in its ``package.json``.
+        """
+        if os.path.splitext(path)[1] not in (".js", ""):
+            return False
+        try:
+            return self.resolver.package_type(path) is None
+        except ResolveError:
+            return False
+
+    def _probe(self, url: str, path: str, source: str) -> js.Module | None:
+        """For an imported typeless file: its ES module, if it does not parse
+        as CommonJS and does as a module. A CommonJS wrapper that compiles is
+        kept for the CommonJS loader, so the file is parsed once.
+        """
+        if not self.is_typeless(path):
+            return None
+        wrapped = "//" + source[2:] if source.startswith("#!") else source
+        try:
+            compiled = self.runtime.compile_function(
+                wrapped,
+                url=path,
+                parameters=(
+                    "exports",
+                    "require",
+                    "module",
+                    "__filename",
+                    "__dirname",
+                ),
+            )
+        except js.ThrownError as error:
+            return self.parse_if_module(url, source, error)
+        self.runtime.precompiled[path, source] = compiled
+        return None
+
+    def parse_if_module(
+        self, url: str, source: str, failure: js.ThrownError
+    ) -> js.Module | None:
+        """``source``, which failed to parse as CommonJS with ``failure``, as
+        an ES module; ``None`` if it is not one either. When the failure was
+        over module syntax, the module's own syntax error is raised, as Node
+        reports that one.
+        """
+        self.runtime.loop.sources[url] = source
+        try:
+            return self.runtime.realm.compile_module(source, url=url)
+        except js.ThrownError as error:
+            if not any(text in failure.message for text in _MODULE_SYNTAX):
+                return None
+            self.runtime.remember_syntax_error(error)
+            raise error from None
+
+    def detect_main(self, path: str, error: js.ThrownError) -> js.Module | None:
+        """The main file as an ES module, when ``error`` says it did not
+        parse as CommonJS and it is one.
+        """
+        value = error.value
+        frames = self.runtime.syntax_frames(value)
+        if not frames or frames[0].url != path or not self.is_typeless(path):
+            return None
+        url = file_url(path)
+        module = self.parse_if_module(url, self._read(path), error)
+        if module is None:
+            return None
+        self.main_url = url
+        self._modules[url] = module, "module"
+        self._warn_typeless(url, path)
+        return module
+
+    def _warn_typeless(self, url: str, path: str) -> None:
+        """Node's warning, for a ``package.json`` without ``type`` outside
+        ``node_modules``.
+        """
+        package = self.resolver.scope(os.path.dirname(path))
+        if package is None or f"{os.sep}node_modules{os.sep}" in path:
+            return
+        message = (
+            f"Module type of {url} is not specified and it doesn't parse as "
+            "CommonJS.\nReparsing as ES module because module syntax was "
+            "detected. This incurs a performance overhead.\n"
+            f'To eliminate this warning, add "type": "module" to {package.path}.'
+        )
+        process = self.runtime.require_builtin("process")
+        options = self.runtime.realm.evaluate_script("({})")
+        options.set("code", "MODULE_TYPELESS_PACKAGE_JSON")
+        self.runtime.realm.call(process.get("emitWarning"), process, message, options)
+
+    # -e and standard input ----------------------------------------------
+
+    def eval_url(self) -> str:
+        return file_url(self.runtime.cwd).rstrip("/") + "/[eval1]"
+
+    def run_eval(self, module: js.Module) -> None:
+        """Run the code of ``-e`` or standard input as the entry module."""
+        url = self.eval_url()
+        self.main_url = url
+        self.run_entry(module, url)
+
+    def cannot_print(self) -> js.ThrownError:
+        error = self._error(
+            "ERR_EVAL_ESM_CANNOT_PRINT", "--print cannot be used with ESM input"
+        )
+        return _thrown(error.value)
 
     # CommonJS and built-ins ---------------------------------------------
 

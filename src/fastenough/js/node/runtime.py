@@ -135,6 +135,9 @@ class Runtime:
         self._resolver: Resolver | None = None
         self._syntax_frames: dict[Any, Any] = {}
         self._esm: EsmLoader | None = None
+        #: CommonJS wrappers compiled to find a file's format, by file name and
+        #: source, for the loader to take (js-node-esm).
+        self.precompiled: dict[tuple[str, str], js.Object] = {}
         self._internal = self._bootstrap()
         self.loop = EventLoop(self)
         self.agent.set_error_reporter(self.loop.report_error)
@@ -227,8 +230,27 @@ class Runtime:
         (``.``) as globals.
         """
         self._define_eval_globals(url)
+        input_type, printing = self._eval_options()
         try:
-            return self.realm.evaluate_script(source, url=url)
+            if input_type == "module":
+                if printing:
+                    raise self.esm_loader.cannot_print()
+                self.esm_loader.run_eval(
+                    self.esm_loader.compile(self.esm_loader.eval_url(), source)
+                )
+                return js.Undefined
+            try:
+                return self.realm.evaluate_script(source, url=url)
+            except js.ThrownError as error:
+                module = None
+                if input_type is None and error.name == "SyntaxError":
+                    module = self._detect_eval(source, url, error)
+                if module is None:
+                    raise
+            if printing:
+                raise self.esm_loader.cannot_print()
+            self.esm_loader.run_eval(module)
+            return js.Undefined
         except js.ThrownError as error:
             raise self._with_syntax_frames(error) from None
 
@@ -248,7 +270,16 @@ class Runtime:
                 self.esm_loader.run_main(found.path)
                 return
             loader = self.require_builtin("internal/modules/cjs/loader")
-            self.realm.call(loader.get("runMain"), None, request)
+            try:
+                self.realm.call(loader.get("runMain"), None, request)
+            except js.ThrownError as error:
+                # A file with no type that only parses as a module is one.
+                module = None
+                if found is not None and error.value in self._syntax_frames:
+                    module = self.esm_loader.detect_main(found.path, error)
+                if module is None:
+                    raise
+                self.esm_loader.run_entry(module, module.url)
         except js.ThrownError as error:
             raise self._with_syntax_frames(error) from None
 
@@ -319,6 +350,40 @@ class Runtime:
             return self.esm_loader.resolver.esm_format(filename) == "module"
         except ResolveError:  # a bad package.json: CommonJS reports it
             return False
+
+    def syntax_frames(self, value: Any) -> Any:
+        """The frames of a module that did not parse (see
+        ``remember_syntax_error``), or ``None``.
+        """
+        return self._syntax_frames.get(value) if isinstance(value, js.Object) else None
+
+    def _eval_options(self) -> tuple[str | None, bool]:
+        """``--input-type`` and whether this is ``-p``."""
+        input_type, printing = None, False
+        options = iter(self.exec_argv)
+        for option in options:
+            name, equals, value = option.partition("=")
+            if name in ("-e", "--eval", "-p", "--print"):
+                printing = printing or name in ("-p", "--print")
+            if name in ("-e", "--eval", "-p", "--print", "--engine", "--input-type"):
+                if not equals:
+                    value = next(options, "")
+                if name == "--input-type":
+                    input_type = value
+        return input_type, printing
+
+    def _detect_eval(
+        self, source: str, url: str, failure: js.ThrownError
+    ) -> js.Module | None:
+        """``source`` as a module, if it failed to parse as a script and is
+        one.
+        """
+        try:
+            self.compile_function(source, url=url, parameters=())
+        except js.ThrownError:
+            loader = self.esm_loader
+            return loader.parse_if_module(loader.eval_url(), source, failure)
+        return None  # it parsed, so the error is the running code's
 
     def _load_module(self, *arguments: Any) -> js.Module:
         return self.esm_loader.load_hook(*arguments)
