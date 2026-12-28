@@ -31,7 +31,9 @@ from fastenough.js.python.runtime.objects import JSObject
 from fastenough.js.python.runtime.private import private_get, private_has
 from fastenough.js.python.runtime.symbols import Symbol
 
+from .async_functions import await_expression
 from .core import EVAL, evaluate, literal_value
+from .dynamic_import import import_call
 from .functions import (
     define_method_function,
     instantiate_function,
@@ -818,14 +820,6 @@ def _tagged_template(node: Any, cx: Any) -> Any:
     return tagged_template(node, cx)
 
 
-def _await(node: Any, cx: Any) -> Any:
-    raise NotImplementedError("async functions")
-
-
-def _import(node: Any, cx: Any) -> Any:
-    raise NotImplementedError("modules")
-
-
 EVAL.update(
     {
         nodes.Identifier: identifier,
@@ -847,9 +841,9 @@ EVAL.update(
         nodes.AssignmentExpression: _assignment,
         nodes.TemplateLiteral: _template,
         nodes.TaggedTemplateExpression: _tagged_template,
-        nodes.AwaitExpression: _await,
+        nodes.AwaitExpression: await_expression,
         nodes.YieldExpression: yield_expression,
-        nodes.ImportExpression: _import,
+        nodes.ImportExpression: import_call,
     }
 )
 

@@ -114,6 +114,8 @@ class Realm(Protocol):
         """
         ...
 
+    # Binary data (JS round 3 wave 2, js-typed-arrays step): add below, never above.
+
 
 class Agent(Protocol):
     """One heap, one microtask queue, one thread of execution at a time."""

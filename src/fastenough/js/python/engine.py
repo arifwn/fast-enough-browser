@@ -378,6 +378,8 @@ class _HostRealm:
 
         return create_synthetic_module(self._realm, export_names, evaluate, url)
 
+    # Binary data (JS round 3 wave 2, js-typed-arrays step): add below, never above.
+
 
 def _thrown_value(error: errors.ThrowError, realm: Realm) -> Any:
     """The value a host function's ``ThrowError`` throws."""

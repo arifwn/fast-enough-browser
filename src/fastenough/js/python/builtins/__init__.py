@@ -6,8 +6,12 @@ from typing import Any
 
 from . import (
     array,
+    array_buffer,
+    async_function,
+    async_generator,
     bigint,
     boolean,
+    data_view,
     date,
     error,
     function,
@@ -27,6 +31,7 @@ from . import (
     set,
     string,
     symbol,
+    typed_array,
     uri,
     weak,
 )
@@ -55,7 +60,12 @@ _FAMILIES = (
     map,
     set,
     weak,
+    array_buffer,
+    typed_array,
+    data_view,
     promise,
+    async_function,
+    async_generator,
     reflect,
     proxy,
     global_eval,
