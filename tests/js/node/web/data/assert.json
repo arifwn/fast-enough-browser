@@ -1,0 +1,561 @@
+{
+  "sync": {
+    "ok_pass": {
+      "threw": false
+    },
+    "assert_pass": {
+      "threw": false
+    },
+    "ok_fail_0": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "==",
+      "generatedMessage": true,
+      "message": "The expression evaluated to a falsy value:\n\n  assert.ok(0)\n"
+    },
+    "assert_fail_false": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "==",
+      "generatedMessage": true,
+      "message": "The expression evaluated to a falsy value:\n\n  assert(false)\n"
+    },
+    "ok_custom_msg": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "==",
+      "generatedMessage": false,
+      "message": "custom ok"
+    },
+    "ok_custom_err": {
+      "threw": true,
+      "name": "TypeError",
+      "code": null,
+      "operator": null,
+      "generatedMessage": null,
+      "message": "custom err"
+    },
+    "equal_pass": {
+      "threw": false
+    },
+    "equal_nan": {
+      "threw": false
+    },
+    "equal_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "==",
+      "generatedMessage": true,
+      "message": "1 == 2"
+    },
+    "notEqual_pass": {
+      "threw": false
+    },
+    "notEqual_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "!=",
+      "generatedMessage": true,
+      "message": "1 != '1'"
+    },
+    "strictEqual_pass": {
+      "threw": false
+    },
+    "strictEqual_nan": {
+      "threw": false
+    },
+    "strictEqual_fail_num": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly equal:\n\n1 !== 2\n"
+    },
+    "strictEqual_fail_type": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly equal:\n\n1 !== '1'\n"
+    },
+    "strictEqual_fail_zero": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly equal:\n+ actual - expected\n\n+ 0\n- -0\n"
+    },
+    "strictEqual_fail_obj": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": true,
+      "message": "Values have same structure but are not reference-equal:\n\n{\n  a: 1\n}\n"
+    },
+    "strictEqual_custom_msg": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": false,
+      "message": "must match\n\n1 !== 2\n"
+    },
+    "strictEqual_str_diff": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly equal:\n+ actual - expected\n\n+ 'a\\nb\\nc'\n- 'a\\nx\\nc'\n      ^\n"
+    },
+    "notStrictEqual_pass": {
+      "threw": false
+    },
+    "notStrictEqual_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "notStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected \"actual\" to be strictly unequal to: 1"
+    },
+    "deepEqual_loose_vals": {
+      "threw": false
+    },
+    "deepEqual_null_proto": {
+      "threw": false
+    },
+    "deepEqual_sym_ignored": {
+      "threw": false
+    },
+    "deepEqual_buf_u8": {
+      "threw": false
+    },
+    "deepEqual_map_set_order": {
+      "threw": false
+    },
+    "deepEqual_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be loosely deep-equal:\n\n{\n  a: 1,\n  b: 2\n}\n\nshould loosely deep-equal\n\n{\n  a: 1,\n  b: 3\n}"
+    },
+    "notDeepEqual_pass": {
+      "threw": false
+    },
+    "notDeepEqual_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "notDeepEqual",
+      "generatedMessage": true,
+      "message": "Expected values not to be loosely deep-equal:\n\n{\n  a: 1\n}\n\nshould not loosely deep-equal\n\n{\n  a: '1'\n}"
+    },
+    "deepStrictEqual_pass": {
+      "threw": false
+    },
+    "deepStrictEqual_nan_boxed": {
+      "threw": false
+    },
+    "deepStrictEqual_cycle_pass": {
+      "threw": false
+    },
+    "deepStrictEqual_cycle_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  <ref *1> {\n    self: [Circular *1],\n+   x: 1\n-   x: 2\n  }\n"
+    },
+    "deepStrictEqual_proto_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ [Object: null prototype] {\n- {\n    a: 1\n  }\n"
+    },
+    "deepStrictEqual_zero_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   z: 0\n-   z: -0\n  }\n"
+    },
+    "deepStrictEqual_sym_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   Symbol(k): 1\n-   Symbol(k): 2\n  }\n"
+    },
+    "deepStrictEqual_ta_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ Uint8Array(2) [\n- Int8Array(2) [\n    1,\n    2\n  ]\n"
+    },
+    "deepStrictEqual_buf_u8_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ Buffer(2) [Uint8Array] [\n- Uint8Array(2) [\n    1,\n    2\n  ]\n"
+    },
+    "deepStrictEqual_date_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ 1970-01-01T00:00:00.001Z\n- 1970-01-01T00:00:00.002Z\n"
+    },
+    "deepStrictEqual_regexp_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ /a/g\n- /a/i\n"
+    },
+    "deepStrictEqual_err_pass": {
+      "threw": false
+    },
+    "deepStrictEqual_err_name_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ [TypeError: x]\n- [Error [TypeError]: x]\n"
+    },
+    "deepStrictEqual_err_msg_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ [Error: x]\n- [Error: y]\n"
+    },
+    "deepStrictEqual_obj_diff": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n    a: 1,\n+   b: '2'\n-   b: 2\n  }\n"
+    },
+    "deepStrictEqual_arr_diff": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  [\n    1,\n+   2,\n-   4,\n    3\n  ]\n"
+    },
+    "deepStrictEqual_extra_key": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n    a: 1,\n+   b: 2\n  }\n"
+    },
+    "deepStrictEqual_missing_key": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n    a: 1,\n-   b: 2\n  }\n"
+    },
+    "deepStrictEqual_custom_msg": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": false,
+      "message": "custom\n+ actual - expected\n\n  {\n+   a: 1\n-   a: 2\n  }\n"
+    },
+    "notDeepStrictEqual_pass": {
+      "threw": false
+    },
+    "notDeepStrictEqual_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "notDeepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected \"actual\" not to be strictly deep-equal to:\n\n{\n  a: 1\n}\n"
+    },
+    "throws_pass_any": {
+      "threw": false
+    },
+    "throws_pass_class": {
+      "threw": false
+    },
+    "throws_pass_regexp": {
+      "threw": false
+    },
+    "throws_pass_validator": {
+      "threw": false
+    },
+    "throws_pass_obj": {
+      "threw": false
+    },
+    "throws_fail_missing": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": false,
+      "message": "Missing expected exception."
+    },
+    "throws_fail_missing_msg": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": false,
+      "message": "Missing expected exception: expected boom"
+    },
+    "throws_fail_missing_class": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": false,
+      "message": "Missing expected exception (TypeError)."
+    },
+    "throws_fail_class": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": true,
+      "message": "The error is expected to be an instance of \"RangeError\". Received \"TypeError\"\n\nError message:\n\nx"
+    },
+    "throws_fail_regexp": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": true,
+      "message": "The input did not match the regular expression /xyz/. Input:\n\n'Error: abc'\n"
+    },
+    "throws_fail_validator": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": true,
+      "message": "The validation function is expected to return \"true\". Received false\n\nCaught error:\n\nError: no"
+    },
+    "throws_fail_obj": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "throws",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  Comparison {\n+   code: 'E1'\n-   code: 'E2'\n  }\n"
+    },
+    "throws_fail_empty_obj": {
+      "threw": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_VALUE",
+      "operator": null,
+      "generatedMessage": null,
+      "message": "The argument 'error' may not be an empty object. Received {}"
+    },
+    "doesNotThrow_pass": {
+      "threw": false
+    },
+    "doesNotThrow_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "doesNotThrow",
+      "generatedMessage": false,
+      "message": "Got unwanted exception.\nActual message: \"x\""
+    },
+    "doesNotThrow_rethrow_other_class": {
+      "threw": true,
+      "name": "RangeError",
+      "code": null,
+      "operator": null,
+      "generatedMessage": null,
+      "message": "x"
+    },
+    "doesNotThrow_fail_matching_re": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "doesNotThrow",
+      "generatedMessage": false,
+      "message": "Got unwanted exception.\nActual message: \"abc\""
+    },
+    "match_pass": {
+      "threw": false
+    },
+    "match_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "match",
+      "generatedMessage": true,
+      "message": "The input did not match the regular expression /world/. Input:\n\n'hello'\n"
+    },
+    "match_bad_str": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "match",
+      "generatedMessage": true,
+      "message": "The \"string\" argument must be of type string. Received type number (123)"
+    },
+    "match_bad_re": {
+      "threw": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "operator": null,
+      "generatedMessage": null,
+      "message": "The \"regexp\" argument must be an instance of RegExp. Received type string ('a')"
+    },
+    "doesNotMatch_pass": {
+      "threw": false
+    },
+    "doesNotMatch_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "doesNotMatch",
+      "generatedMessage": true,
+      "message": "The input was expected to not match the regular expression /ell/. Input:\n\n'hello'\n"
+    },
+    "fail_0": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "fail",
+      "generatedMessage": true,
+      "message": "Failed"
+    },
+    "fail_1": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "fail",
+      "generatedMessage": false,
+      "message": "boom"
+    },
+    "ifError_null": {
+      "threw": false
+    },
+    "ifError_undef": {
+      "threw": false
+    },
+    "ifError_str": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "ifError",
+      "generatedMessage": false,
+      "message": "ifError got unwanted exception: 'bad'"
+    },
+    "ifError_err": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "ifError",
+      "generatedMessage": false,
+      "message": "ifError got unwanted exception: inner"
+    },
+    "ifError_obj": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "ifError",
+      "generatedMessage": false,
+      "message": "ifError got unwanted exception: { a: 1 }"
+    },
+    "strict_ref": {
+      "threw": false
+    },
+    "strict_equal_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "strictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly equal:\n\n1 !== '1'\n"
+    },
+    "strict_deepEqual_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "deepStrictEqual",
+      "generatedMessage": true,
+      "message": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   a: 1\n-   a: '1'\n  }\n"
+    }
+  },
+  "async": {
+    "rejects_pass_promise": {
+      "threw": false
+    },
+    "rejects_pass_fn": {
+      "threw": false
+    },
+    "rejects_fail_resolved": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "rejects",
+      "generatedMessage": false,
+      "message": "Missing expected rejection."
+    },
+    "rejects_fail_bad_arg": {
+      "threw": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "operator": null,
+      "generatedMessage": null,
+      "message": "The \"promiseFn\" argument must be of type function or an instance of Promise. Received type number (123)"
+    },
+    "rejects_fail_non_promise": {
+      "threw": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_RETURN_VALUE",
+      "operator": null,
+      "generatedMessage": null,
+      "message": "Expected instance of Promise to be returned from the \"promiseFn\" function but got type number (42)."
+    },
+    "doesNotReject_pass": {
+      "threw": false
+    },
+    "doesNotReject_fail": {
+      "threw": true,
+      "name": "AssertionError",
+      "code": "ERR_ASSERTION",
+      "operator": "doesNotReject",
+      "generatedMessage": false,
+      "message": "Got unwanted rejection.\nActual message: \"boom\""
+    }
+  }
+}
