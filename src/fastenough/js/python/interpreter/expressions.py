@@ -32,6 +32,7 @@ from fastenough.js.python.runtime.private import private_get, private_has
 from fastenough.js.python.runtime.symbols import Symbol
 
 from .async_functions import await_expression
+from .async_generators import yield_expression
 from .core import EVAL, evaluate, literal_value
 from .dynamic_import import import_call
 from .functions import (
@@ -39,7 +40,6 @@ from .functions import (
     instantiate_function,
     is_anonymous_function_definition,
 )
-from .generators import yield_expression
 from .operators import BINARY
 from .references import (
     ENV,

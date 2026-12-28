@@ -94,7 +94,7 @@ Evaluating a node is described under "Evaluation". Anything that may run JS is a
 - **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators (and the two requests under "Suspending" below), and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
 - **Throwing** is the exception `JSThrow`. A JS `catch` or `finally` is `except JSThrow` that records the completion, followed by ordinary code; never a Python `finally`, and never catch `BaseException`. Python `finally` is only for bookkeeping that must run on termination too.
 - **A step** is one resumption of a generator. The budget, `interrupt()`, progress reports and the trace hook are checked there, so every loop that can run long must yield in each turn.
-- **Suspending.** `sent = yield Suspend(value)` suspends a slice of the stack, which `run_slice` runs again (see "Generators"). A frame that can be inside a slice must never change agent state (contexts, call depth, the microtask queue) in a Python `finally`: a dropped slice is closed by the garbage collector in the middle of whatever else is running.
+- **Suspending.** `sent = yield Suspend(value)` suspends a slice of the stack, which `run_slice` runs again (see "Generators"). Inside an async body or generator, `value = yield await_value(v)` is the specification's `Await(v)`: a `Suspend` of the subclass `Await`, so whoever runs the slice can tell it from a `yield`. It is only valid inside a slice. A frame that can be inside a slice must never change agent state (contexts, call depth, the microtask queue) in a Python `finally`: a dropped slice is closed by the garbage collector in the middle of whatever else is running.
 - **`return` can arrive inside an expression.** `generator.return()` raises `GeneratorReturn` at the `yield`. Code that cleans up in `except JSThrow` around something that can `yield` (closing an iterator, say) must handle it too.
 - **Current realm.** Operations take no realm; `raise throw_type_error("...")` and `to_object` use that of the running execution context.
 
@@ -142,7 +142,7 @@ Environment records, private names and the arguments objects are in `js.python.r
 
 **Static semantics** (declared names, Annex B candidates, whether a function needs `arguments`, whether a loop body can capture its environment) are computed once and cached on the node (`Node.info`). The tree is otherwise never written: the same tree runs in many realms (`engine.py` keeps a bounded cache of parsed scripts), and per-realm state such as template objects is in the `ScriptRecord`.
 
-**Not implemented yet.** Async functions, async arrows and async generators raise `NotImplementedError("async functions")` when their function object would be made, as do `for await` and a module with a top-level `await` when evaluated, and `import()` raises `NotImplementedError("modules")` (round 3's second wave). Proper tail calls are not implemented, as in V8.
+**Not implemented yet.** A module with a top-level `await` raises `NotImplementedError("async functions")` when evaluated, and `import()` raises `NotImplementedError("modules")` (round 3's second wave). Proper tail calls are not implemented, as in V8.
 
 **test262** (commit `3bdf15a6`, scenarios, after round 3's first wave; a timeout counts as a failure). Every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: typed arrays, `ArrayBuffer` and `DataView` (5,368) are not written yet, 900 tests need more than 20 million steps (the RegExp property escape tests match every code point), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Unsupported are async functions, async generators, `for await` and top-level `await` (10,445) and `import()` (496). Round 2 passed 53,814.
 
@@ -192,7 +192,7 @@ Environment records, private names and the arguments objects are in `js.python.r
 
 **`return(v)` and `throw(e)`.** `throw` throws `JSThrow` into the frame that yielded. `return` throws `GeneratorReturn`, which is not a `JSThrow`: JS `catch` does not see it, and it passes up through the expression evaluators. The `try` statement and `for-of` turn it into the `return` completion it stands for, so that a `finally` can override it (by returning, throwing, `break`, `continue`, or by yielding, after which `return()` gives `{done: false}`) and iterators are closed with a normal completion (an error of the iterator's `return` replaces the generator's). Array patterns close their iterator the same way; `yield*` passes it to the inner iterator. The body's bottom frame turns it into the return value.
 
-**What `await` will use** (the next step: async functions, async generators, top-level `await`). The same slices and requests. An async function's body is a slice that is started at once; `await` calls `PromiseResolve` and `PerformPromiseThen` with two reactions that run the slice again, sending the value or throwing `JSThrow(reason)`, and then yields a `Suspend` (a subclass, so that an async generator's resumer can tell `await` from `yield`). A module with top-level `await` is a slice in the same way. The reactions run as jobs, in a later run of the driver, which the slices allow. `yield*` and `for-of` will need their async forms (`Await` of each inner result, `AsyncIteratorClose`), and `return` in an async generator awaits its value before it unwinds.
+**`await` uses the same slices and requests**; see "Async functions and async generators".
 
 **Limits.** Each level of a `yield*` chain uses two entries of `Limits.call_depth` (the built-in `next` and the generator), so under the default of 10,000 a chain of about 5,000 gives a `RangeError`, about where V8's stack ends too. Each `next` on such a chain runs down the whole chain.
 
@@ -222,6 +222,47 @@ In the other directories of `test/language` nothing changed since round 2; in th
 | `expressions` | 12644 → 15786 | 8011 → 4869 |
 | `rest-parameters` | 34 → 36 | 8 → 6 |
 | `statements` | 9685 → 12526 | 8010 → 5169 |
+
+## Async functions and async generators
+
+`interpreter/async_functions.py` has `await` and `AsyncBlockStart`, `interpreter/async_generators.py` the async generator object, `yield` in it and async iteration; `builtins/async_function.py` and `builtins/async_generator.py` the built-ins.
+
+**`await`.** `await_value(v)` does `PromiseResolve(%Promise%, v)` in the body (so a throwing `constructor` getter is the body's throw) and yields `Await(promise)`. The specification's `PerformPromiseThen` is done by whoever ran the slice (`await_reactions`), since the slice's frames are only known there; no script can tell. The two reactions are internal built-ins without an execution context of their own, so a resumption costs no entry of the call depth. They are called through `call_job_callback` like any handler, so an embedder's job hook sees them.
+
+**Lifetime.** The reactions on the awaited promise are all that keeps a waiting body alive. When nothing refers to that promise any more, the body is collected, its frames are closed, and no JS `finally` runs. A chain of async functions awaiting one another is closed one after another (`generators.close_dropped`), not one inside another.
+
+**`async_block_start`.** It pushes the body's context for each run of the slice, the first and each resumption, with the call-depth check, pops it from below the slice, and settles the capability once. A run that finds the call stack full ends the body: the capability is rejected with the `RangeError` and no JS of the body runs. A module with top-level `await` can call it with a capability and a context of its own. An async function's promise is made before its parameters are instantiated, so an error there rejects it.
+
+**Errors that are not JS.** Only `JSThrow` becomes a rejection. `Terminated` (a `BaseException`) and `NotImplementedError` pass through to the host's call that started the run, the first call or the checkpoint that resumed the body, and the promise stays pending. With a `call_job_callback` hook the resumption is a nested run through host code, so `ObjectHandle`'s calls mark `NotImplementedError` as the engine's, which a host function then lets pass. A terminated async generator is completed; one that was waiting on an `await` whose job was discarded stays executing and its requests never settle.
+
+**Async generators.** `AsyncGeneratorObject` is not a `GeneratorObject`, so neither family's methods accept the other. Its states are suspended-start, suspended-yield, executing (also while the body waits on an `await`), draining-queue and completed. `next`, `return` and `throw` make a promise, add a request to the queue and, when the generator is suspended, run it. The runner tells the two ways a slice stops apart: an `Await` registers reactions that run it again; a plain `Suspend` is a `yield`, which completes the first request (the generator still executing, so that a `then` getter that calls `next` only queues) and then either continues at once with the next request or suspends. The waiting for a `return` value on a generator that has not started or has completed (`AsyncGeneratorAwaitReturn`) uses reactions too, and draining the queue is a loop.
+
+`yield v` awaits `v`; `return v` awaits at the statement, so that an enclosing `try` sees a rejection; `return()` at a `yield` raises `GeneratorReturn` there, where its value is awaited. `yield*` awaits each inner result and passes its value on without awaiting it again.
+
+**The call stack.** `next` on a generator that was suspended, with no room for its context, rejects that request with a `RangeError` and leaves it suspended, as a generator does. After an `await` there is nothing to stay suspended at, and the generator ends.
+
+**Async iteration.** `get_async_iterator` makes a synchronous iterator async through an Async-from-Sync Iterator (`%AsyncFromSyncIteratorPrototype%`, which scripts never see), which closes the synchronous iterator when a value rejects. `for await` branches once before the loop, so `for-of` does no more work per value than before.
+
+**Limits.** A delegation chain uses the call depth as a chain of generators does. A recursion of async functions uses one entry for each level that has not reached its first `await`.
+
+**test262** (commit `3bdf15a6`, scenarios). No scenario in these directories fails or is unsupported.
+
+| Directory under `test/` | pass | fail | unsupported | skip |
+| --- | --- | --- | --- | --- |
+| `language/statements/async-function` | 141 | 0 | 0 | 0 |
+| `language/expressions/async-function` | 177 | 0 | 0 | 0 |
+| `language/expressions/async-arrow-function` | 118 | 0 | 0 | 0 |
+| `language/expressions/await` | 44 | 0 | 0 | 0 |
+| `language/statements/async-generator` | 598 | 0 | 0 | 0 |
+| `language/expressions/async-generator` | 1228 | 0 | 0 | 0 |
+| `language/statements/for-await-of` | 2427 | 0 | 0 | 4 |
+| `built-ins/AsyncFunction` | 36 | 0 | 0 | 0 |
+| `built-ins/AsyncGeneratorFunction` | 46 | 0 | 0 | 0 |
+| `built-ins/AsyncGeneratorPrototype` | 96 | 0 | 0 | 0 |
+| `built-ins/AsyncIteratorPrototype` | 8 | 0 | 0 | 18 |
+| `built-ins/AsyncFromSyncIteratorPrototype` | 76 | 0 | 0 | 0 |
+
+All of `test/language`: 42,537 pass, 154 fail (typed arrays 118, proper tail calls 34, V8's `.caller` 2), 1,041 unsupported (`import()` 795, top-level `await` 246), 1,283 skipped, with no failure that was not already expected. `test/annexB` and `test/built-ins` without `RegExp/property-escapes` and `RegExp/CharacterClassEscapes` (slow, and untouched by this step): 29,217 pass, 5,277 fail (typed arrays 5,250, V8's `.caller` 21, step budget 6), none unsupported.
 
 ## The parser
 
@@ -282,7 +323,7 @@ Known gaps: `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the rev
 
 **The command line** (`python -m fastenough.js`) runs a checkpoint after the script, unless the script threw. `-p` prints after it, as Node does, and shows promises as `Promise { 1 }`. It adds `queueMicrotask`. As Node, it stops at the first uncaught throw of a microtask, and after the checkpoint reports the first rejection that nothing handles (both exit 1). For an error it prints `Name: message` and its own enumerable properties; for another value, Node's `UnhandledPromiseRejection: ...` message and `code`. Unlike Node there is no source excerpt, stack or `Node.js v...` line: a rejection carries no throw frames.
 
-**Not there.** Async functions and `await` (wave 2). A job does not restore the active script or module (`HostEnqueuePromiseJob`), which only `import()` can see. `Promise.try` returns a promise that its callback returns, as the current specification and test262 do; Node v26.15.0 still wraps it.
+**Not there.** A job does not restore the active script or module (`HostEnqueuePromiseJob`), which only `import()` can see. `Promise.try` returns a promise that its callback returns, as the current specification and test262 do; Node v26.15.0 still wraps it.
 
 **Tests.** `tests/js/python/builtins/test_promise.py` holds reaction orders that Node v26.15.0 printed. test262 `built-ins/Promise` (commit `3bdf15a6`, scenarios): 1,288 pass, 0 fail, 0 unsupported, 178 skipped (the `await-dictionary` proposal).
 

@@ -27,12 +27,20 @@ from fastenough.js.python.runtime.functions import (
     set_function_name,
 )
 from fastenough.js.python.runtime.objects import JSObject
+from fastenough.js.python.runtime.promises import (
+    new_intrinsic_promise_capability,
+    reject_promise,
+)
 
+from .async_functions import async_block_start, async_function_body
+from .async_generators import AsyncGeneratorObject
 from .core import EVAL, RETURN, Abrupt, capture_frames, evaluate
 from .generators import GeneratorObject, generator_body
 from .static import block_declarations, function_info
 
 __all__ = [
+    "ESAsyncFunction",
+    "ESAsyncGeneratorFunction",
     "ESConstructor",
     "ESFunction",
     "ESGeneratorFunction",
@@ -99,6 +107,9 @@ class ESFunction(FunctionObject):
             self.this_mode = "strict" if node.strict else "global"
         self.source_start = node.source_start
         self.source_end = node.end
+
+    #: Whether ``yield`` and ``return`` in the body await their values.
+    async_generator = False
 
     def source_text(self) -> str:
         return self.script.source[self.source_start : self.source_end]
@@ -265,6 +276,76 @@ class ESGeneratorFunction(ESFunction):
             agent.pop_context()
 
 
+class ESAsyncFunction(ESFunction):
+    """An async function, arrow or method; it has no ``[[Construct]]``."""
+
+    __slots__ = ()
+
+    def call(self, this: Any, args: list[Any]) -> Any:
+        """``EvaluateAsyncFunctionBody``
+        (``sec-runtime-semantics-evaluateasyncfunctionbody``): the promise is
+        made before the parameters are evaluated, so that their errors
+        reject it.
+        """
+        agent = self.realm.agent
+        cx = agent.push_context(self, self.realm)
+        failed = None
+        try:
+            env = self._prepare(cx, Undefined)
+            self._bind_this(env, this)
+            node = self.node
+            capability = new_intrinsic_promise_capability(self.realm)
+            try:
+                info = node.info or function_info(node)
+                if info.simple:
+                    _instantiate_simple(self, cx, env, info, args)
+                else:
+                    yield _instantiate(self, cx, env, info, args)
+            except JSThrow as thrown:
+                capture_frames(agent, thrown)
+                failed = thrown
+        finally:  # bookkeeping: must run on termination too
+            agent.pop_context()
+        if failed is not None:
+            reject_promise(capability.promise, failed.value)
+        else:
+            yield async_block_start(capability, async_function_body(node, cx), cx)
+        return capability.promise
+
+
+class ESAsyncGeneratorFunction(ESFunction):
+    """An async generator function or method; it has no ``[[Construct]]``."""
+
+    __slots__ = ()
+
+    async_generator = True
+
+    def call(self, this: Any, args: list[Any]) -> Any:
+        """``EvaluateAsyncGeneratorBody``
+        (``sec-runtime-semantics-evaluateasyncgeneratorbody``).
+        """
+        agent = self.realm.agent
+        cx = agent.push_context(self, self.realm)
+        try:
+            env = self._prepare(cx, Undefined)
+            self._bind_this(env, this)
+            node = self.node
+            info = node.info or function_info(node)
+            if info.simple:
+                _instantiate_simple(self, cx, env, info, args)
+            else:
+                yield _instantiate(self, cx, env, info, args)
+            prototype = yield operations.get_prototype_from_constructor(
+                self, "%AsyncGeneratorPrototype%"
+            )
+            return AsyncGeneratorObject(prototype, cx, generator_body(node, cx))
+        except JSThrow as thrown:
+            capture_frames(agent, thrown)
+            raise
+        finally:  # bookkeeping: must run on termination too
+            agent.pop_context()
+
+
 def initialize_instance_elements(obj: JSObject, function: ESFunction) -> Any:
     """``InitializeInstanceElements`` (``sec-initializeinstanceelements``);
     classes fill the two lists.
@@ -405,9 +486,13 @@ def block_instantiation(declarations: tuple[Any, ...], cx: Any, env: Any) -> Non
 # Function objects
 
 
-def _reject_unsupported(node: Any) -> None:
-    if getattr(node, "async"):
-        raise NotImplementedError("async functions")
+#: The class and prototype of functions by ``(async, generator)``.
+_KINDS = {
+    (False, False): (ESFunction, "%Function.prototype%"),
+    (False, True): (ESGeneratorFunction, "%GeneratorFunction.prototype%"),
+    (True, False): (ESAsyncFunction, "%AsyncFunction.prototype%"),
+    (True, True): (ESAsyncGeneratorFunction, "%AsyncGeneratorFunction.prototype%"),
+}
 
 
 def make_constructor(
@@ -426,7 +511,12 @@ def make_generator_prototype(function: ESFunction) -> None:
     """The ``prototype`` of a generator function: what its generators inherit
     from. It has no ``constructor``.
     """
-    prototype = JSObject(function.realm.intrinsics["%GeneratorPrototype%"])
+    intrinsic = (
+        "%AsyncGeneratorPrototype%"
+        if function.async_generator
+        else "%GeneratorPrototype%"
+    )
+    prototype = JSObject(function.realm.intrinsics[intrinsic])
     function.properties["prototype"] = PropertyDescriptor(prototype, True, False, False)
 
 
@@ -442,9 +532,7 @@ def instantiate_function(
     ``scope`` around it (``sec-runtime-semantics-instantiatefunctionobject``
     and ``sec-runtime-semantics-instantiateordinaryfunctionexpression``).
     """
-    _reject_unsupported(node)
     info = function_info(node)
-    prototype = cx.realm.intrinsics["%Function.prototype%"]
     arrow = type(node) is nodes.ArrowFunctionExpression
     ident = node.id
     if ident is not None:
@@ -453,18 +541,19 @@ def instantiate_function(
             scope = DeclarativeEnvironment(scope)
             scope.create_immutable_binding(name, False)
     generator = not arrow and node.generator
-    if generator:
-        kind = ESGeneratorFunction
-        prototype = cx.realm.intrinsics["%GeneratorFunction.prototype%"]
-    else:
-        kind = ESFunction if arrow else ESConstructor
+    asynchronous = getattr(node, "async")
+    kind, intrinsic = _KINDS[asynchronous, generator]
+    constructable = not (arrow or generator or asynchronous)
+    if constructable:
+        kind = ESConstructor
+    prototype = cx.realm.intrinsics[intrinsic]
     function = kind(prototype, node, cx, scope, cx.private_environment)
     set_function_length(function, info.length)
     set_function_name(function, name or "")
     if not arrow:
         if generator:
             make_generator_prototype(function)
-        else:
+        elif constructable:
             make_constructor(function)
         if ident is not None and type(node) is nodes.FunctionExpression:
             scope.initialize_binding(name, function)
@@ -483,14 +572,9 @@ def define_method_function(
 
     ``key`` is ``None`` when the name is set by the caller.
     """
-    _reject_unsupported(node)
-    kind = ESGeneratorFunction if node.generator else ESFunction
+    kind, intrinsic = _KINDS[getattr(node, "async"), node.generator]
     if prototype is None:
-        prototype = cx.realm.intrinsics[
-            "%GeneratorFunction.prototype%"
-            if node.generator
-            else "%Function.prototype%"
-        ]
+        prototype = cx.realm.intrinsics[intrinsic]
     function = kind(prototype, node, cx, cx.lexical_environment, cx.private_environment)
     make_method(function, home_object)
     set_function_length(function, function_info(node).length)

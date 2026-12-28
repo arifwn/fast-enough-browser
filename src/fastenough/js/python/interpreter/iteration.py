@@ -16,6 +16,11 @@ from fastenough.js.python.runtime.exotics import ArrayObject
 from fastenough.js.python.runtime.objects import JSObject
 from fastenough.js.python.runtime.strings import check_string_length
 
+from .async_generators import (
+    async_iterator_close,
+    async_iterator_step_value,
+    get_async_iterator,
+)
 from .core import EVAL, RETURN, Abrupt, evaluate
 from .expressions import describe, evaluate_callee, evaluate_named, reference_of
 from .patterns import bind, copy_data_properties
@@ -77,8 +82,7 @@ class _Keys:
 def for_in_of(node: Any, cx: Any, labels: frozenset[str]) -> Any:
     """``ForIn/OfHeadEvaluation`` and ``ForIn/OfBodyEvaluation``."""
     of = type(node) is nodes.ForOfStatement
-    if of and getattr(node, "await"):
-        raise NotImplementedError("async functions")
+    awaiting = of and getattr(node, "await")
     left = node.left
     declaration = type(left) is nodes.VariableDeclaration
     lexical = declaration and left.kind != "var"
@@ -110,7 +114,12 @@ def for_in_of(node: Any, cx: Any, labels: frozenset[str]) -> Any:
     agent = cx.realm.agent
     cx.node = node
     if of:
-        record = yield operations.get_iterator(value)
+        if awaiting:
+            record = yield get_async_iterator(value)
+            step, close = async_iterator_step_value, async_iterator_close
+        else:
+            record = yield operations.get_iterator(value)
+            step, close = operations.iterator_step_value, operations.iterator_close
     else:
         if value is Undefined or value is Null:
             return Undefined
@@ -121,7 +130,7 @@ def for_in_of(node: Any, cx: Any, labels: frozenset[str]) -> Any:
     while True:
         agent.charge(1)
         if of:
-            item = yield operations.iterator_step_value(record)
+            item = yield step(record)
         else:
             item = yield keys.next(agent)
         if item is None:
@@ -151,12 +160,12 @@ def for_in_of(node: Any, cx: Any, labels: frozenset[str]) -> Any:
         cx.lexical_environment = outer
         if thrown is not None:
             if of:
-                yield operations.iterator_close(record, thrown)
+                yield close(record, thrown)
             raise thrown
         if type(result) is Abrupt:
             if not _continues(result, labels):
                 if of:
-                    yield operations.iterator_close(record)
+                    yield close(record)
                 return loop_completion(result, result_value)
             result = result.value
         if result is not None:
