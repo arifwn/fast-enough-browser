@@ -1,0 +1,1475 @@
+{
+ "getHashes": {
+  "value": [
+   "RSA-MD5",
+   "RSA-RIPEMD160",
+   "RSA-SHA1",
+   "RSA-SHA1-2",
+   "RSA-SHA224",
+   "RSA-SHA256",
+   "RSA-SHA3-224",
+   "RSA-SHA3-256",
+   "RSA-SHA3-384",
+   "RSA-SHA3-512",
+   "RSA-SHA384",
+   "RSA-SHA512",
+   "RSA-SHA512/224",
+   "RSA-SHA512/256",
+   "RSA-SM3",
+   "blake2b-512",
+   "blake2b512",
+   "blake2s-256",
+   "blake2s256",
+   "id-rsassa-pkcs1-v1_5-with-sha3-224",
+   "id-rsassa-pkcs1-v1_5-with-sha3-256",
+   "id-rsassa-pkcs1-v1_5-with-sha3-384",
+   "id-rsassa-pkcs1-v1_5-with-sha3-512",
+   "md5",
+   "md5-sha1",
+   "md5WithRSAEncryption",
+   "ripemd",
+   "ripemd-160",
+   "ripemd160",
+   "ripemd160WithRSA",
+   "rmd160",
+   "sha-1",
+   "sha-224",
+   "sha-256",
+   "sha-384",
+   "sha-512",
+   "sha-512/224",
+   "sha-512/256",
+   "sha1",
+   "sha1WithRSAEncryption",
+   "sha2-224",
+   "sha2-256",
+   "sha2-384",
+   "sha2-512",
+   "sha2-512/224",
+   "sha2-512/256",
+   "sha224",
+   "sha224WithRSAEncryption",
+   "sha256",
+   "sha256WithRSAEncryption",
+   "sha3-224",
+   "sha3-256",
+   "sha3-384",
+   "sha3-512",
+   "sha384",
+   "sha384WithRSAEncryption",
+   "sha512",
+   "sha512-224",
+   "sha512-224WithRSAEncryption",
+   "sha512-256",
+   "sha512-256WithRSAEncryption",
+   "sha512WithRSAEncryption",
+   "shake-128",
+   "shake-256",
+   "shake128",
+   "shake256",
+   "sm3",
+   "sm3WithRSAEncryption",
+   "ssl3-md5",
+   "ssl3-sha1"
+  ]
+ },
+ "name RSA-MD5": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "upper RSA-MD5": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "hmac RSA-MD5": {
+  "value": "d2fe98063f876b03193afb49b4979591"
+ },
+ "name RSA-RIPEMD160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "upper RSA-RIPEMD160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "hmac RSA-RIPEMD160": {
+  "value": "67fdce738ebfc7372bcd38f03c023b5746724d18"
+ },
+ "name RSA-SHA1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper RSA-SHA1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac RSA-SHA1": {
+  "value": "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+ },
+ "name RSA-SHA1-2": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper RSA-SHA1-2": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac RSA-SHA1-2": {
+  "value": "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+ },
+ "name RSA-SHA224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "upper RSA-SHA224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "hmac RSA-SHA224": {
+  "value": "f524670b7e34f31467de0aa96593861cf65117d414fb2d86158d760e"
+ },
+ "name RSA-SHA256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "upper RSA-SHA256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "hmac RSA-SHA256": {
+  "value": "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+ },
+ "name RSA-SHA3-224": {
+  "value": "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf"
+ },
+ "upper RSA-SHA3-224": {
+  "value": "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf"
+ },
+ "hmac RSA-SHA3-224": {
+  "value": "09d9d74e7d761c8f27f07d8d35f95b9d160b6b4d8175329db68eea6d"
+ },
+ "name RSA-SHA3-256": {
+  "value": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+ },
+ "upper RSA-SHA3-256": {
+  "value": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+ },
+ "hmac RSA-SHA3-256": {
+  "value": "09b6dbab8d11795ca7c8d82f1cf91682013c7cb980abbb25473be4ae7f7b5683"
+ },
+ "name RSA-SHA3-384": {
+  "value": "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+ },
+ "upper RSA-SHA3-384": {
+  "value": "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+ },
+ "hmac RSA-SHA3-384": {
+  "value": "94f2aa7ae7c4b7b8fa4c612fdb422b3343811b13c8888257904f543995cdbcba5e49f10f8ed6f7b9ddc1b30b3828815c"
+ },
+ "name RSA-SHA3-512": {
+  "value": "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+ },
+ "upper RSA-SHA3-512": {
+  "value": "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+ },
+ "hmac RSA-SHA3-512": {
+  "value": "085e4e83503f40b82fef38438bc4905a55dbaa8c8878097a899db0b57ce7da57a368251c34474f60b3ebacb39b2edaca4b290456411c76ec7ab61944cfe2288e"
+ },
+ "name RSA-SHA384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "upper RSA-SHA384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "hmac RSA-SHA384": {
+  "value": "30ddb9c8f347cffbfb44e519d814f074cf4047a55d6f563324f1c6a33920e5edfb2a34bac60bdc96cd33a95623d7d638"
+ },
+ "name RSA-SHA512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "upper RSA-SHA512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "hmac RSA-SHA512": {
+  "value": "3926a207c8c42b0c41792cbd3e1a1aaaf5f7a25704f62dfc939c4987dd7ce060009c5bb1c2447355b3216f10b537e9afa7b64a4e5391b0d631172d07939e087a"
+ },
+ "name RSA-SHA512/224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "upper RSA-SHA512/224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "hmac RSA-SHA512/224": {
+  "value": "28bc0433ef684ea9877c2f2437aa0ccfc2e8eb3a9b4c731606877b4f"
+ },
+ "name RSA-SHA512/256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "upper RSA-SHA512/256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "hmac RSA-SHA512/256": {
+  "value": "f367b7ca80ab2cf85c23e58b73a8fd525a6fa2c66ff105804a2d4cf4df06e129"
+ },
+ "name RSA-SM3": {
+  "value": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+ },
+ "upper RSA-SM3": {
+  "value": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+ },
+ "hmac RSA-SM3": {
+  "value": "28e63256e7c5a087b1f073265dc53092163f7b82729735d06f28f10af9d52393"
+ },
+ "name blake2b-512": {
+  "value": "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+ },
+ "upper blake2b-512": {
+  "value": "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+ },
+ "hmac blake2b-512": {
+  "value": "05cc4815438d5cfe68fff446b8df57828cc96189de4b4e928e3f06d815d64e5bc15124a02ffd39859b3e2476da03bc0235ca86df623af2a5631779809e9fd04a"
+ },
+ "name blake2b512": {
+  "value": "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+ },
+ "upper blake2b512": {
+  "value": "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+ },
+ "hmac blake2b512": {
+  "value": "05cc4815438d5cfe68fff446b8df57828cc96189de4b4e928e3f06d815d64e5bc15124a02ffd39859b3e2476da03bc0235ca86df623af2a5631779809e9fd04a"
+ },
+ "name blake2s-256": {
+  "value": "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"
+ },
+ "upper blake2s-256": {
+  "value": "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"
+ },
+ "hmac blake2s-256": {
+  "value": "0018bfddc0c878b3e270c6e59b35af01e164a42d89499c9447a90b58a4d60eb3"
+ },
+ "name blake2s256": {
+  "value": "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"
+ },
+ "upper blake2s256": {
+  "value": "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"
+ },
+ "hmac blake2s256": {
+  "value": "0018bfddc0c878b3e270c6e59b35af01e164a42d89499c9447a90b58a4d60eb3"
+ },
+ "name id-rsassa-pkcs1-v1_5-with-sha3-224": {
+  "value": "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf"
+ },
+ "upper id-rsassa-pkcs1-v1_5-with-sha3-224": {
+  "value": "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf"
+ },
+ "hmac id-rsassa-pkcs1-v1_5-with-sha3-224": {
+  "value": "09d9d74e7d761c8f27f07d8d35f95b9d160b6b4d8175329db68eea6d"
+ },
+ "name id-rsassa-pkcs1-v1_5-with-sha3-256": {
+  "value": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+ },
+ "upper id-rsassa-pkcs1-v1_5-with-sha3-256": {
+  "value": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+ },
+ "hmac id-rsassa-pkcs1-v1_5-with-sha3-256": {
+  "value": "09b6dbab8d11795ca7c8d82f1cf91682013c7cb980abbb25473be4ae7f7b5683"
+ },
+ "name id-rsassa-pkcs1-v1_5-with-sha3-384": {
+  "value": "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+ },
+ "upper id-rsassa-pkcs1-v1_5-with-sha3-384": {
+  "value": "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+ },
+ "hmac id-rsassa-pkcs1-v1_5-with-sha3-384": {
+  "value": "94f2aa7ae7c4b7b8fa4c612fdb422b3343811b13c8888257904f543995cdbcba5e49f10f8ed6f7b9ddc1b30b3828815c"
+ },
+ "name id-rsassa-pkcs1-v1_5-with-sha3-512": {
+  "value": "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+ },
+ "upper id-rsassa-pkcs1-v1_5-with-sha3-512": {
+  "value": "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+ },
+ "hmac id-rsassa-pkcs1-v1_5-with-sha3-512": {
+  "value": "085e4e83503f40b82fef38438bc4905a55dbaa8c8878097a899db0b57ce7da57a368251c34474f60b3ebacb39b2edaca4b290456411c76ec7ab61944cfe2288e"
+ },
+ "name md5": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "upper md5": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "hmac md5": {
+  "value": "d2fe98063f876b03193afb49b4979591"
+ },
+ "name md5-sha1": {
+  "value": "900150983cd24fb0d6963f7d28e17f72a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper md5-sha1": {
+  "value": "900150983cd24fb0d6963f7d28e17f72a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac md5-sha1": {
+  "value": "a76e5cc4bdaa99b87cc7de69e0606e7d74fd2771909f120bb3b9a4649bb99bea2b4cec32"
+ },
+ "name md5WithRSAEncryption": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "upper md5WithRSAEncryption": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "hmac md5WithRSAEncryption": {
+  "value": "d2fe98063f876b03193afb49b4979591"
+ },
+ "name ripemd": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "upper ripemd": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "hmac ripemd": {
+  "value": "67fdce738ebfc7372bcd38f03c023b5746724d18"
+ },
+ "name ripemd-160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "upper ripemd-160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "hmac ripemd-160": {
+  "value": "67fdce738ebfc7372bcd38f03c023b5746724d18"
+ },
+ "name ripemd160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "upper ripemd160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "hmac ripemd160": {
+  "value": "67fdce738ebfc7372bcd38f03c023b5746724d18"
+ },
+ "name ripemd160WithRSA": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "upper ripemd160WithRSA": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "hmac ripemd160WithRSA": {
+  "value": "67fdce738ebfc7372bcd38f03c023b5746724d18"
+ },
+ "name rmd160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "upper rmd160": {
+  "value": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
+ },
+ "hmac rmd160": {
+  "value": "67fdce738ebfc7372bcd38f03c023b5746724d18"
+ },
+ "name sha-1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper sha-1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac sha-1": {
+  "value": "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+ },
+ "name sha-224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "upper sha-224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "hmac sha-224": {
+  "value": "f524670b7e34f31467de0aa96593861cf65117d414fb2d86158d760e"
+ },
+ "name sha-256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "upper sha-256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "hmac sha-256": {
+  "value": "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+ },
+ "name sha-384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "upper sha-384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "hmac sha-384": {
+  "value": "30ddb9c8f347cffbfb44e519d814f074cf4047a55d6f563324f1c6a33920e5edfb2a34bac60bdc96cd33a95623d7d638"
+ },
+ "name sha-512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "upper sha-512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "hmac sha-512": {
+  "value": "3926a207c8c42b0c41792cbd3e1a1aaaf5f7a25704f62dfc939c4987dd7ce060009c5bb1c2447355b3216f10b537e9afa7b64a4e5391b0d631172d07939e087a"
+ },
+ "name sha-512/224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "upper sha-512/224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "hmac sha-512/224": {
+  "value": "28bc0433ef684ea9877c2f2437aa0ccfc2e8eb3a9b4c731606877b4f"
+ },
+ "name sha-512/256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "upper sha-512/256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "hmac sha-512/256": {
+  "value": "f367b7ca80ab2cf85c23e58b73a8fd525a6fa2c66ff105804a2d4cf4df06e129"
+ },
+ "name sha1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper sha1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac sha1": {
+  "value": "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+ },
+ "name sha1WithRSAEncryption": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper sha1WithRSAEncryption": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac sha1WithRSAEncryption": {
+  "value": "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+ },
+ "name sha2-224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "upper sha2-224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "hmac sha2-224": {
+  "value": "f524670b7e34f31467de0aa96593861cf65117d414fb2d86158d760e"
+ },
+ "name sha2-256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "upper sha2-256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "hmac sha2-256": {
+  "value": "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+ },
+ "name sha2-384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "upper sha2-384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "hmac sha2-384": {
+  "value": "30ddb9c8f347cffbfb44e519d814f074cf4047a55d6f563324f1c6a33920e5edfb2a34bac60bdc96cd33a95623d7d638"
+ },
+ "name sha2-512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "upper sha2-512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "hmac sha2-512": {
+  "value": "3926a207c8c42b0c41792cbd3e1a1aaaf5f7a25704f62dfc939c4987dd7ce060009c5bb1c2447355b3216f10b537e9afa7b64a4e5391b0d631172d07939e087a"
+ },
+ "name sha2-512/224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "upper sha2-512/224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "hmac sha2-512/224": {
+  "value": "28bc0433ef684ea9877c2f2437aa0ccfc2e8eb3a9b4c731606877b4f"
+ },
+ "name sha2-512/256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "upper sha2-512/256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "hmac sha2-512/256": {
+  "value": "f367b7ca80ab2cf85c23e58b73a8fd525a6fa2c66ff105804a2d4cf4df06e129"
+ },
+ "name sha224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "upper sha224": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "hmac sha224": {
+  "value": "f524670b7e34f31467de0aa96593861cf65117d414fb2d86158d760e"
+ },
+ "name sha224WithRSAEncryption": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "upper sha224WithRSAEncryption": {
+  "value": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+ },
+ "hmac sha224WithRSAEncryption": {
+  "value": "f524670b7e34f31467de0aa96593861cf65117d414fb2d86158d760e"
+ },
+ "name sha256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "upper sha256": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "hmac sha256": {
+  "value": "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+ },
+ "name sha256WithRSAEncryption": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "upper sha256WithRSAEncryption": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "hmac sha256WithRSAEncryption": {
+  "value": "9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab"
+ },
+ "name sha3-224": {
+  "value": "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf"
+ },
+ "upper sha3-224": {
+  "value": "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf"
+ },
+ "hmac sha3-224": {
+  "value": "09d9d74e7d761c8f27f07d8d35f95b9d160b6b4d8175329db68eea6d"
+ },
+ "name sha3-256": {
+  "value": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+ },
+ "upper sha3-256": {
+  "value": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+ },
+ "hmac sha3-256": {
+  "value": "09b6dbab8d11795ca7c8d82f1cf91682013c7cb980abbb25473be4ae7f7b5683"
+ },
+ "name sha3-384": {
+  "value": "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+ },
+ "upper sha3-384": {
+  "value": "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+ },
+ "hmac sha3-384": {
+  "value": "94f2aa7ae7c4b7b8fa4c612fdb422b3343811b13c8888257904f543995cdbcba5e49f10f8ed6f7b9ddc1b30b3828815c"
+ },
+ "name sha3-512": {
+  "value": "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+ },
+ "upper sha3-512": {
+  "value": "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+ },
+ "hmac sha3-512": {
+  "value": "085e4e83503f40b82fef38438bc4905a55dbaa8c8878097a899db0b57ce7da57a368251c34474f60b3ebacb39b2edaca4b290456411c76ec7ab61944cfe2288e"
+ },
+ "name sha384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "upper sha384": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "hmac sha384": {
+  "value": "30ddb9c8f347cffbfb44e519d814f074cf4047a55d6f563324f1c6a33920e5edfb2a34bac60bdc96cd33a95623d7d638"
+ },
+ "name sha384WithRSAEncryption": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "upper sha384WithRSAEncryption": {
+  "value": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+ },
+ "hmac sha384WithRSAEncryption": {
+  "value": "30ddb9c8f347cffbfb44e519d814f074cf4047a55d6f563324f1c6a33920e5edfb2a34bac60bdc96cd33a95623d7d638"
+ },
+ "name sha512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "upper sha512": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "hmac sha512": {
+  "value": "3926a207c8c42b0c41792cbd3e1a1aaaf5f7a25704f62dfc939c4987dd7ce060009c5bb1c2447355b3216f10b537e9afa7b64a4e5391b0d631172d07939e087a"
+ },
+ "name sha512-224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "upper sha512-224": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "hmac sha512-224": {
+  "value": "28bc0433ef684ea9877c2f2437aa0ccfc2e8eb3a9b4c731606877b4f"
+ },
+ "name sha512-224WithRSAEncryption": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "upper sha512-224WithRSAEncryption": {
+  "value": "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+ },
+ "hmac sha512-224WithRSAEncryption": {
+  "value": "28bc0433ef684ea9877c2f2437aa0ccfc2e8eb3a9b4c731606877b4f"
+ },
+ "name sha512-256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "upper sha512-256": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "hmac sha512-256": {
+  "value": "f367b7ca80ab2cf85c23e58b73a8fd525a6fa2c66ff105804a2d4cf4df06e129"
+ },
+ "name sha512-256WithRSAEncryption": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "upper sha512-256WithRSAEncryption": {
+  "value": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+ },
+ "hmac sha512-256WithRSAEncryption": {
+  "value": "f367b7ca80ab2cf85c23e58b73a8fd525a6fa2c66ff105804a2d4cf4df06e129"
+ },
+ "name sha512WithRSAEncryption": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "upper sha512WithRSAEncryption": {
+  "value": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+ },
+ "hmac sha512WithRSAEncryption": {
+  "value": "3926a207c8c42b0c41792cbd3e1a1aaaf5f7a25704f62dfc939c4987dd7ce060009c5bb1c2447355b3216f10b537e9afa7b64a4e5391b0d631172d07939e087a"
+ },
+ "name shake-128": {
+  "value": "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f"
+ },
+ "upper shake-128": {
+  "value": "5881092dd818bf5cf8a3ddb793fbcba7"
+ },
+ "hmac shake-128": {
+  "error": "Error",
+  "code": null,
+  "message": "error:00000000:lib(0)::reason(0)"
+ },
+ "name shake-256": {
+  "value": "483366601360a8771c6863080cc4114d8db44530f8f1e1ee"
+ },
+ "upper shake-256": {
+  "value": "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739"
+ },
+ "hmac shake-256": {
+  "error": "Error",
+  "code": null,
+  "message": "error:00000000:lib(0)::reason(0)"
+ },
+ "name shake128": {
+  "value": "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f"
+ },
+ "upper shake128": {
+  "value": "5881092dd818bf5cf8a3ddb793fbcba7"
+ },
+ "hmac shake128": {
+  "error": "Error",
+  "code": null,
+  "message": "error:00000000:lib(0)::reason(0)"
+ },
+ "name shake256": {
+  "value": "483366601360a8771c6863080cc4114d8db44530f8f1e1ee"
+ },
+ "upper shake256": {
+  "value": "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739"
+ },
+ "hmac shake256": {
+  "error": "Error",
+  "code": null,
+  "message": "error:00000000:lib(0)::reason(0)"
+ },
+ "name sm3": {
+  "value": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+ },
+ "upper sm3": {
+  "value": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+ },
+ "hmac sm3": {
+  "value": "28e63256e7c5a087b1f073265dc53092163f7b82729735d06f28f10af9d52393"
+ },
+ "name sm3WithRSAEncryption": {
+  "value": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+ },
+ "upper sm3WithRSAEncryption": {
+  "value": "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+ },
+ "hmac sm3WithRSAEncryption": {
+  "value": "28e63256e7c5a087b1f073265dc53092163f7b82729735d06f28f10af9d52393"
+ },
+ "name ssl3-md5": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "upper ssl3-md5": {
+  "value": "900150983cd24fb0d6963f7d28e17f72"
+ },
+ "hmac ssl3-md5": {
+  "value": "d2fe98063f876b03193afb49b4979591"
+ },
+ "name ssl3-sha1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "upper ssl3-sha1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac ssl3-sha1": {
+  "value": "4fd0b215276ef12f2b3e4c8ecac2811498b656fc"
+ },
+ "empty blake2b512": {
+  "value": "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"
+ },
+ "big blake2b512": {
+  "value": "ELIBh6JhHq1lBbIS2iRA4VPv087qGnQjm3Y9pae1LRW4MN4Hl/XLDxWnCiVuADzJCqaOUMQFfYc1VIQBGxGE8w=="
+ },
+ "split blake2b512": {
+  "value": "496313733b35227021fe32856e1f589c865536fc5b8130483b5cd97a00e00f291a503e8a155e8fdae1a4a3a1a1404cdef64826741ce2f8c0b836b2a04488cab0"
+ },
+ "hmac split blake2b512": {
+  "value": "57UGtur1pizkF9KNeQwgPnLCDr4bTuO4dvQE7Cqvb4rVlaYbryz4zJRMLdNVxTexl8PA9gq1J6rJrxA0b9tqEw=="
+ },
+ "empty blake2s256": {
+  "value": "69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9"
+ },
+ "big blake2s256": {
+  "value": "avriD91Qzmn9Cxuk6YAG+D8HZKRlkx+1+Dpramf63lM="
+ },
+ "split blake2s256": {
+  "value": "cdf7375a291265c1aff6807d8cb150ce6185af750fa51a75449e5a8f903eaa97"
+ },
+ "hmac split blake2s256": {
+  "value": "/bPdoFsbGllfROhgeaO+zV7M6cJJTS8Dv+wyhkhKX04="
+ },
+ "empty md5": {
+  "value": "d41d8cd98f00b204e9800998ecf8427e"
+ },
+ "big md5": {
+  "value": "VrjZhrVLpdVboeTcJL2TRA=="
+ },
+ "split md5": {
+  "value": "063fe011f95d36985558b2873fec91c5"
+ },
+ "hmac split md5": {
+  "value": "s/JrTV2pKE5U5QrU6rrwPw=="
+ },
+ "empty md5-sha1": {
+  "value": "d41d8cd98f00b204e9800998ecf8427eda39a3ee5e6b4b0d3255bfef95601890afd80709"
+ },
+ "big md5-sha1": {
+  "value": "VrjZhrVLpdVboeTcJL2TRNU6CkbRoAbA6CFEpAnRz+iBA3Yx"
+ },
+ "split md5-sha1": {
+  "value": "063fe011f95d36985558b2873fec91c55646755245e35c72657ef249afe0291ad8a89e36"
+ },
+ "hmac split md5-sha1": {
+  "value": "EkmWWHPUvK2zilLBQ8MXunvmhhHzLowLArRoZBcHWR+pxxCC"
+ },
+ "empty ripemd160": {
+  "value": "9c1185a5c5e9fc54612808977ee8f548b2258d31"
+ },
+ "big ripemd160": {
+  "value": "aKCKaFkSl7/Ge0p6gV2qLMnGMpI="
+ },
+ "split ripemd160": {
+  "value": "940b10298829b698869b67c154e877d409789bc8"
+ },
+ "hmac split ripemd160": {
+  "value": "nr5TmNXGmrRdgMuIFikd/QJJRZw="
+ },
+ "empty sha1": {
+  "value": "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+ },
+ "big sha1": {
+  "value": "1ToKRtGgBsDoIUSkCdHP6IEDdjE="
+ },
+ "split sha1": {
+  "value": "5646755245e35c72657ef249afe0291ad8a89e36"
+ },
+ "hmac split sha1": {
+  "value": "DQ+rLM8X2Dm2ZAEdW/SIl8hGyZg="
+ },
+ "empty sha224": {
+  "value": "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f"
+ },
+ "big sha224": {
+  "value": "eTVcyIZRiHoizHx1bPOfovIFiYDXTDTkRbaJWw=="
+ },
+ "split sha224": {
+  "value": "2572714ce633531fbe930267988da37760d840b4d10c0bb76787be43"
+ },
+ "hmac split sha224": {
+  "value": "bIerc7ETHfGvNTRMEyFf2dS0TPErSzIZR43/4Q=="
+ },
+ "empty sha256": {
+  "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "big sha256": {
+  "value": "8bZZ1OgPOQfuL2l7F7eRYS8iVWVPSOFVpqJg1R929Ps="
+ },
+ "split sha256": {
+  "value": "a05ac569804356b64e2dd0350a48c432e127e67cffe94484ee35032e469699fc"
+ },
+ "hmac split sha256": {
+  "value": "7Rw1yyhTnnFQg6ZzF85rYD2Ihc2uzICzqxergw++uxc="
+ },
+ "empty sha384": {
+  "value": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+ },
+ "big sha384": {
+  "value": "YTJvS9JYKCis2Pg/70ee9exZQNweBU2QTsuAg9LRB1rCsuuIXrP7EbvXMxPI28zp"
+ },
+ "split sha384": {
+  "value": "7076b8ff04e58d4c546f62a2721a0c3abcceb5b6238c7777700142f242618071abd12b2944ee26ad9fa0ab94cc47a0c7"
+ },
+ "hmac split sha384": {
+  "value": "3K9zOezWpTx4VmJ/MXvEZo6WGHS94Wae1NUI+RqRbSCpxOJh7LsD7N651jYejkO+"
+ },
+ "empty sha512": {
+  "value": "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+ },
+ "big sha512": {
+  "value": "EVV1jgBwXWW+v68dFXhaKMYwhmA9QTLwstl0626QMmVHksUsL9CAS5mHBqWaHOztMeVja8S61gfMAjJF5DtB+g=="
+ },
+ "split sha512": {
+  "value": "44565590453252097dbd2474dda31ec3b368423c2087ed6b6b9f1b7b6ca7f51311dacb814ad63f29a4a7dc16962b2541a3ab57187ddaba7b291780d9299f2bc4"
+ },
+ "hmac split sha512": {
+  "value": "WqJ9foaG4J71o9sedYw8eEXU+4zdgYn6RDXjIEMUfMEjJyzt+2WKgXAS6zUDrTkkGunTCL0krALEr2cnLmmBwQ=="
+ },
+ "empty sha512-224": {
+  "value": "6ed0dd02806fa89e25de060c19d3ac86cabb87d6a0ddd05c333b84f4"
+ },
+ "big sha512-224": {
+  "value": "WIRcMhXHYJNXi4u1PVrQtQMgHDa6ATW6yFeTXQ=="
+ },
+ "split sha512-224": {
+  "value": "93a8e6a54a264b2cb124340215ea89c782155828f319c5e051063d8b"
+ },
+ "hmac split sha512-224": {
+  "value": "NGWrVwdRmBBnS6e32ULEPoqiAeLk5swOjuNLpw=="
+ },
+ "empty sha512-256": {
+  "value": "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a"
+ },
+ "big sha512-256": {
+  "value": "UM+mA9yddQKtd+W+0rM/XQWAeLBN8G/dWo8BkLD/OOs="
+ },
+ "split sha512-256": {
+  "value": "44708fa10b48b8c8ba6166dda4ef18fef4917299eaa89579460cb9e0b16ee574"
+ },
+ "hmac split sha512-256": {
+  "value": "9UbqfzWpzIx8DR/wEmG8qdQbFlsyhP8UsEEapCSh82M="
+ },
+ "empty sha3-224": {
+  "value": "6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7"
+ },
+ "big sha3-224": {
+  "value": "w8g1vqPP4K2GN6aolgc2zanSJ0Ano3ny1X4oqw=="
+ },
+ "split sha3-224": {
+  "value": "480016a6115d76f6ee1b690fb4f99c9e2f7f0741a65db6bd8c0f8a90"
+ },
+ "hmac split sha3-224": {
+  "value": "Y8+Iuc60vpTRNbwmMbDclXHIHdF4exmdzveI9w=="
+ },
+ "empty sha3-256": {
+  "value": "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+ },
+ "big sha3-256": {
+  "value": "v8JaqUsj2A1JTdrcNmP6mcSCaJFYsXHU8UTuK8mRrxM="
+ },
+ "split sha3-256": {
+  "value": "0a3bfb159ea446fef175b26f1696a88644f23a5313f7aa8f2496974384c61169"
+ },
+ "hmac split sha3-256": {
+  "value": "qRDbu6heEvYt5JeWji0tYxz5mZZVsJNKk6kfyRMDAOw="
+ },
+ "empty sha3-384": {
+  "value": "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004"
+ },
+ "big sha3-384": {
+  "value": "j9+nTed6Ly3ZMPFLNrg388VBWcX7jwQ6PIs86Oky5Hgenqt8V2xlFYd1C0Hlrhei"
+ },
+ "split sha3-384": {
+  "value": "bffbea65488cc8c70ea1ed820e169cfe57c97aace3b9fca34653746d62481ebd6f4768bcb2ff0c82aa62d63b87d40394"
+ },
+ "hmac split sha3-384": {
+  "value": "yIG6msSrx/4gRschfPfHNMKMiBIu99d3B3u2EOoqB9OL4Odoj9DyaF03STldR2wA"
+ },
+ "empty sha3-512": {
+  "value": "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26"
+ },
+ "big sha3-512": {
+  "value": "GSdLQXaXXRzQkd9EPzKtpPfH1dSuB/pLsz7VKkQxxtvANsV4RKmRRvlyAl3+KdOFrb5bSDYHqURT+nKYeBFNYQ=="
+ },
+ "split sha3-512": {
+  "value": "a3b00e23cae33e8a6b879d5a63d58f1486fda1e29b81dca9d81e8b1f25639d5fc368cba5518294047624c7c6abda981d72bf834f939968667c9e852838ccba8b"
+ },
+ "hmac split sha3-512": {
+  "value": "+pyUd9XFTIhjoYPdvVcyXzcu1fvQeOc/jJ5snu87jVRpWHyiReyCorhWjMiRvyoU8Qw7gG1/70kd0Yu9WNMc9w=="
+ },
+ "empty shake128": {
+  "value": "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88"
+ },
+ "big shake128": {
+  "value": "n57O3fabyn17RKNI+oB0bfg9NT9hahLs"
+ },
+ "split shake128": {
+  "value": "af53164c5791f140fd2eb28ddc91b375a52b70b349b1d0b3"
+ },
+ "empty shake256": {
+  "value": "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82"
+ },
+ "big shake256": {
+  "value": "EvdjXpKog+E8ZHX+zfsdNAJvM/qDlz6q"
+ },
+ "split shake256": {
+  "value": "6d8d7d183c7cf1025f8d58769a463d63387be73e61a57b82"
+ },
+ "empty sm3": {
+  "value": "1ab21d8355cfa17f8e61194831e81a8f22bec8c728fefb747ed035eb5082aa2b"
+ },
+ "big sm3": {
+  "value": "5pEsYFXoYFIFRFKhl3Kpn+BmisnzUrMOE+90NIT1fT4="
+ },
+ "split sm3": {
+  "value": "b05c716437cf651c8ee7c6c1ae6f2b4bf37548c645203ff3a09d9cb9ae833aab"
+ },
+ "hmac split sm3": {
+  "value": "3ypgc8Jlp9e6Si6A3+qOEVvLJ1WeVbVkuYdgZQoBTFY="
+ },
+ "digest 0": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "hmac digest 0": {
+  "value": {
+   "buffer": "f9bef091fe00d9f5128593836dba99e193f08174"
+  }
+ },
+ "oneshot 0": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "digest 1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac digest 1": {
+  "value": "f9bef091fe00d9f5128593836dba99e193f08174"
+ },
+ "oneshot 1": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "digest 2": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac digest 2": {
+  "value": "f9bef091fe00d9f5128593836dba99e193f08174"
+ },
+ "oneshot 2": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "digest 3": {
+  "value": "qZk+NkcGgWq6PiVxeFDCbJzQ2J0="
+ },
+ "hmac digest 3": {
+  "value": "+b7wkf4A2fUShZODbbqZ4ZPwgXQ="
+ },
+ "oneshot 3": {
+  "value": "qZk+NkcGgWq6PiVxeFDCbJzQ2J0="
+ },
+ "digest 4": {
+  "value": "qZk-NkcGgWq6PiVxeFDCbJzQ2J0"
+ },
+ "hmac digest 4": {
+  "value": "-b7wkf4A2fUShZODbbqZ4ZPwgXQ"
+ },
+ "oneshot 4": {
+  "value": "qZk-NkcGgWq6PiVxeFDCbJzQ2J0"
+ },
+ "digest 5": {
+  "value": "©>6G\u0006jº>%qxPÂlÐØ"
+ },
+ "hmac digest 5": {
+  "value": "ù¾ðþ\u0000Ùõ\u0012mºáðt"
+ },
+ "oneshot 5": {
+  "value": "©>6G\u0006jº>%qxPÂlÐØ"
+ },
+ "digest 6": {
+  "value": "©>6G\u0006jº>%qxPÂlÐØ"
+ },
+ "hmac digest 6": {
+  "value": "ù¾ðþ\u0000Ùõ\u0012mºáðt"
+ },
+ "oneshot 6": {
+  "value": "©>6G\u0006jº>%qxPÂlÐØ"
+ },
+ "digest 7": {
+  "value": ")\u0019>6G\u0006\u0001j:>%qxPBl\u001cPX\u001d"
+ },
+ "hmac digest 7": {
+  "value": "y>p\u0011~\u0000Yu\u0012\u0005\u0013\u0003m:\u0019a\u0013p\u0001t"
+ },
+ "oneshot 7": {
+  "value": ")\u0019>6G\u0006\u0001j:>%qxPBl\u001cPX\u001d"
+ },
+ "digest 8": {
+  "value": "��>6G\u0006�j�>%qxP�l��؝"
+ },
+ "hmac digest 8": {
+  "value": "����\u0000��\u0012���m�����t"
+ },
+ "oneshot 8": {
+  "value": "��>6G\u0006�j�>%qxP�l��؝"
+ },
+ "digest 9": {
+  "value": "��>6G\u0006�j�>%qxP�l��؝"
+ },
+ "hmac digest 9": {
+  "value": "����\u0000��\u0012���m�����t"
+ },
+ "oneshot 9": {
+  "value": "��>6G\u0006�j�>%qxP�l��؝"
+ },
+ "digest 10": {
+  "value": "馩㘾ه檁㺺焥偸泂킜鷘"
+ },
+ "hmac digest 10": {
+  "value": "뻹釰þ蔒莓멭璁"
+ },
+ "oneshot 10": {
+  "value": "馩㘾ه檁㺺焥偸泂킜鷘"
+ },
+ "digest 11": {
+  "value": "馩㘾ه檁㺺焥偸泂킜鷘"
+ },
+ "hmac digest 11": {
+  "value": "뻹釰þ蔒莓멭璁"
+ },
+ "oneshot 11": {
+  "value": "馩㘾ه檁㺺焥偸泂킜鷘"
+ },
+ "digest 12": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "hmac digest 12": {
+  "value": {
+   "buffer": "f9bef091fe00d9f5128593836dba99e193f08174"
+  }
+ },
+ "oneshot 12": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "digest 13": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "hmac digest 13": {
+  "value": {
+   "buffer": "f9bef091fe00d9f5128593836dba99e193f08174"
+  }
+ },
+ "oneshot 13": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_VALUE",
+  "message": "The argument 'outputEncoding' is invalid. Received 'nope'"
+ },
+ "digest 14": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "hmac digest 14": {
+  "value": {
+   "buffer": "f9bef091fe00d9f5128593836dba99e193f08174"
+  }
+ },
+ "oneshot 14": {
+  "value": "��>6G\u0006�j�>%qxP�l��؝"
+ },
+ "digest 15": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "hmac digest 15": {
+  "value": {
+   "buffer": "f9bef091fe00d9f5128593836dba99e193f08174"
+  }
+ },
+ "oneshot 15": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options\" argument must be of type object. Received type number (5)"
+ },
+ "digest 16": {
+  "value": {
+   "buffer": "a9993e364706816aba3e25717850c26c9cd0d89d"
+  }
+ },
+ "hmac digest 16": {
+  "value": {
+   "buffer": "f9bef091fe00d9f5128593836dba99e193f08174"
+  }
+ },
+ "oneshot 16": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options\" argument must be of type object. Received null"
+ },
+ "digest 17": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "hmac digest 17": {
+  "value": "f9bef091fe00d9f5128593836dba99e193f08174"
+ },
+ "oneshot 17": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "oneshot default": {
+  "value": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+ },
+ "oneshot view": {
+  "value": "qZk+NkcGgWq6PiVxeFDCbJzQ2J0="
+ },
+ "oneshot xof": {
+  "value": "WIEJLdg="
+ },
+ "oneshot xof 0": {
+  "value": ""
+ },
+ "oneshot bad length": {
+  "error": "Error",
+  "code": null,
+  "message": "Output length 3 is invalid for sha1, which does not support XOF"
+ },
+ "oneshot options": {
+  "value": "a9993e364706816aba3e25717850c26c9cd0d89d"
+ },
+ "oneshot bad name": {
+  "error": "Error",
+  "code": null,
+  "message": "Digest method nope is not supported"
+ },
+ "oneshot name type": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"algorithm\" argument must be of type string. Received type number (1)"
+ },
+ "oneshot data type": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"input\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer"
+ },
+ "copy": {
+  "value": [
+   "86b6ae0e3b5dc4be8d769bad7f748e38f6ac0df906409151229f9fef1fe4a59e",
+   "25b6746d5172ed6352966a013d93ac846e1110d5a25e8f183b5931f4688842a1"
+  ]
+ },
+ "copy xof": {
+  "value": [
+   "7f9c2ba4e8"
+  ]
+ },
+ "copy bad length": {
+  "error": "Error",
+  "code": "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH",
+  "message": "error:030000B2:digital envelope routines::not XOF or invalid length"
+ },
+ "chain": {
+  "value": [
+   true,
+   true,
+   true,
+   true
+  ]
+ },
+ "digest twice": {
+  "error": "Error",
+  "code": "ERR_CRYPTO_HASH_FINALIZED",
+  "message": "Digest already called"
+ },
+ "update after": {
+  "error": "Error",
+  "code": "ERR_CRYPTO_HASH_FINALIZED",
+  "message": "Digest already called"
+ },
+ "update after bad": {
+  "error": "Error",
+  "code": "ERR_CRYPTO_HASH_FINALIZED",
+  "message": "Digest already called"
+ },
+ "copy after": {
+  "error": "Error",
+  "code": "ERR_CRYPTO_HASH_FINALIZED",
+  "message": "Digest already called"
+ },
+ "hmac digest twice": {
+  "value": [
+   "",
+   0
+  ]
+ },
+ "hmac update after": {
+  "error": "Error",
+  "code": "ERR_CRYPTO_HASH_FINALIZED",
+  "message": "Digest already called"
+ },
+ "data type 0": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)"
+ },
+ "hmac data type 0": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)"
+ },
+ "data type 1": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null"
+ },
+ "hmac data type 1": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null"
+ },
+ "data type 2": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined"
+ },
+ "hmac data type 2": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined"
+ },
+ "data type 3": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object"
+ },
+ "hmac data type 3": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object"
+ },
+ "data type 4": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array"
+ },
+ "hmac data type 4": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array"
+ },
+ "data type 5": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer"
+ },
+ "hmac data type 5": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer"
+ },
+ "data type 6": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type boolean (true)"
+ },
+ "hmac data type 6": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type boolean (true)"
+ },
+ "data type 7": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received function f"
+ },
+ "hmac data type 7": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received function f"
+ },
+ "data type 8": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type bigint (1n)"
+ },
+ "hmac data type 8": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type bigint (1n)"
+ },
+ "odd hex": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_VALUE",
+  "message": "The argument 'encoding' is invalid for data of length 3. Received 'HeX'"
+ },
+ "bad update encoding": {
+  "value": true
+ },
+ "unknown nope": {
+  "error": "Error",
+  "code": null,
+  "message": "Digest method not supported"
+ },
+ "unknown hmac nope": {
+  "error": "TypeError",
+  "code": "ERR_CRYPTO_INVALID_DIGEST",
+  "message": "Invalid digest: nope"
+ },
+ "unknown ": {
+  "error": "Error",
+  "code": null,
+  "message": "Digest method not supported"
+ },
+ "unknown hmac ": {
+  "error": "TypeError",
+  "code": "ERR_CRYPTO_INVALID_DIGEST",
+  "message": "Invalid digest: "
+ },
+ "unknown RSA-SHA2-256": {
+  "error": "Error",
+  "code": null,
+  "message": "Digest method not supported"
+ },
+ "unknown hmac RSA-SHA2-256": {
+  "error": "TypeError",
+  "code": "ERR_CRYPTO_INVALID_DIGEST",
+  "message": "Invalid digest: RSA-SHA2-256"
+ },
+ "unknown md4": {
+  "error": "Error",
+  "code": "ERR_OSSL_EVP_UNSUPPORTED",
+  "message": "error:0308010C:digital envelope routines::unsupported"
+ },
+ "unknown hmac md4": {
+  "error": "Error",
+  "code": "ERR_OSSL_EVP_UNSUPPORTED",
+  "message": "error:0308010C:digital envelope routines::unsupported"
+ },
+ "unknown whirlpool": {
+  "error": "Error",
+  "code": "ERR_OSSL_EVP_UNSUPPORTED",
+  "message": "error:0308010C:digital envelope routines::unsupported"
+ },
+ "unknown hmac whirlpool": {
+  "error": "Error",
+  "code": "ERR_OSSL_EVP_UNSUPPORTED",
+  "message": "error:0308010C:digital envelope routines::unsupported"
+ },
+ "no name": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"algorithm\" argument must be of type string. Received undefined"
+ },
+ "name type": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"algorithm\" argument must be of type string. Received type number (1)"
+ },
+ "hmac name type": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"hmac\" argument must be of type string. Received type number (1)"
+ },
+ "hmac xof": {
+  "error": "Error",
+  "code": null,
+  "message": "error:00000000:lib(0)::reason(0)"
+ },
+ "key 0": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key 1": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key 2": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key 3": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key 4": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key 5": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key 6": {
+  "value": "fbdb1d1b18aa6c08324b7d64b71fb76370690e1d"
+ },
+ "key 7": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined"
+ },
+ "key 8": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received null"
+ },
+ "key 9": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received type number (5)"
+ },
+ "key 10": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received an instance of Object"
+ },
+ "key encoding": {
+  "value": "5ce3e46f6136732909d9901450098e4893e875f5"
+ },
+ "key encoding bad": {
+  "error": "TypeError",
+  "code": "ERR_UNKNOWN_ENCODING",
+  "message": "Unknown encoding: nope"
+ },
+ "key encoding type": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options.encoding\" property must be of type string. Received type number (5)"
+ },
+ "output length 0": {
+  "error": "RangeError",
+  "code": "ERR_OUT_OF_RANGE",
+  "message": "The value of \"options.outputLength\" is out of range. It must be >= 0 && <= 4294967295. Received -1"
+ },
+ "output length 1": {
+  "error": "RangeError",
+  "code": "ERR_OUT_OF_RANGE",
+  "message": "The value of \"options.outputLength\" is out of range. It must be an integer. Received 1.5"
+ },
+ "output length 2": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options.outputLength\" property must be of type number. Received type string ('3')"
+ },
+ "output length 3": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options.outputLength\" property must be of type number. Received null"
+ },
+ "output length 4": {
+  "error": "RangeError",
+  "code": "ERR_OUT_OF_RANGE",
+  "message": "The value of \"options.outputLength\" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296"
+ },
+ "output length sha": {
+  "error": "Error",
+  "code": "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH",
+  "message": "error:030000B2:digital envelope routines::not XOF or invalid length"
+ },
+ "output length same": {
+  "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ }
+}
