@@ -375,3 +375,146 @@ def test_cli_interactive_flag_and_piped_stdin():
         check=False,
     )
     assert (p2.returncode, p2.stdout, p2.stderr) == (0, "1\n", "")
+
+
+def _open_repl_pty(tmp_path) -> tuple[int, subprocess.Popen[bytes]]:
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"
+    env["NODE_REPL_HISTORY"] = ""
+    env["NO_COLOR"] = "1"
+    env["HOME"] = str(tmp_path)
+    master, slave = os.openpty()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _TAKE_TERMINAL],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        start_new_session=True,
+    )
+    os.close(slave)
+    return master, proc
+
+
+def _drain_pty(master: int, out: bytearray, timeout: float) -> None:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        ready, _, _ = select.select([master], [], [], 0.03)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out.extend(chunk)
+
+
+def _wait_prompt_pty(master: int, out: bytearray, timeout: float = 10.0) -> None:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if out.endswith(b"> "):
+            return
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out.extend(chunk)
+
+
+@pytest.mark.slow
+def test_pty_timer_and_interval_fire_while_waiting_at_prompt(tmp_path):
+    master, proc = _open_repl_pty(tmp_path)
+    out = bytearray()
+    try:
+        _wait_prompt_pty(master, out, 15.0)
+        out.clear()
+
+        # One-shot timer fires without any input after scheduling.
+        os.write(master, b"setTimeout(() => console.log('hi'), 300)\n")
+        _wait_prompt_pty(master, out, 5.0)
+        out.clear()
+        _drain_pty(master, out, 0.55)
+        assert bytes(out) == b"hi\r\n"
+
+        # 100 ms interval fires roughly 5 times in 550 ms while idle at prompt.
+        os.write(
+            master,
+            b"let n = 0; const id = setInterval(() => console.log('tk', ++n), 100)\n",
+        )
+        _wait_prompt_pty(master, out, 5.0)
+        out.clear()
+        _drain_pty(master, out, 0.55)
+        idle_text = out.decode("utf-8", "replace")
+        ticks = [line for line in idle_text.splitlines() if line.startswith("tk ")]
+        assert 4 <= len(ticks) <= 6, idle_text
+
+        os.write(master, b"clearInterval(id)\n")
+        _wait_prompt_pty(master, out, 5.0)
+
+        # Throwing inside a timer prints the error and keeps the REPL alive.
+        os.write(master, b"setTimeout(() => { throw new Error('boom'); }, 250)\n")
+        _wait_prompt_pty(master, out, 5.0)
+        out.clear()
+        _drain_pty(master, out, 0.5)
+        assert "Uncaught Error: boom" in out.decode("utf-8", "replace")
+
+        os.write(master, b"2 + 2\n.exit\n")
+        proc.wait(timeout=5.0)
+        _drain_pty(master, out, 0.2)
+        assert "4" in out.decode("utf-8", "replace")
+        assert proc.returncode == 0
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        os.close(master)
+
+
+@pytest.mark.slow
+def test_pty_timer_and_typed_line_at_same_moment(tmp_path):
+    master, proc = _open_repl_pty(tmp_path)
+    out = bytearray()
+    try:
+        _wait_prompt_pty(master, out, 15.0)
+        out.clear()
+
+        os.write(master, b"setTimeout(() => console.log('timer-hit'), 350)\n")
+        _wait_prompt_pty(master, out, 5.0)
+        out.clear()
+
+        # Type partial input, let timer fire, then finish with backspace and Enter.
+        os.write(master, b"1 + ")
+        _drain_pty(master, out, 0.55)
+        os.write(master, b"9\x7f2\n")
+        _wait_prompt_pty(master, out, 5.0)
+        text = out.decode("utf-8", "replace")
+        assert "timer-hit" in text
+        assert "3" in text
+
+        # Timer and line in the same instant.
+        out.clear()
+        os.write(master, b"setTimeout(() => console.log('race'), 250)\n")
+        _wait_prompt_pty(master, out, 5.0)
+        out.clear()
+        time.sleep(0.25)
+        os.write(master, b"10 + 5\n")
+        _wait_prompt_pty(master, out, 5.0)
+        race_text = out.decode("utf-8", "replace")
+        assert "race" in race_text
+        assert "15" in race_text
+
+        os.write(master, b".exit\n")
+        proc.wait(timeout=5.0)
+        assert proc.returncode == 0
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        os.close(master)

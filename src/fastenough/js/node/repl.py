@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import heapq
 import os
 import re
+import selectors
+import signal
 import sys
+import threading
 from collections.abc import Sequence
 from typing import Any
 
@@ -697,8 +701,8 @@ class ReplSession:
         realm.call(self._state_api.get("setLast"), None, value)
         return self._format_value(value)
 
-    def _drain_without_exit(self) -> None:
-        """Run nextTicks, microtasks, and due 0ms timers without killing REPL."""
+    def _drain_queues(self) -> None:
+        """Run nextTicks and microtasks without killing the REPL."""
         loop = self.runtime.loop
         agent = self.runtime.agent
         realm = self.runtime.realm
@@ -715,10 +719,54 @@ class ReplSession:
             ):
                 continue
             break
-        loop._run_timers()
-        loop._run_immediates()
         # Non-awaited background rejections in REPL do not terminate the session.
         self.runtime.unhandled.clear()
+
+    def _call_in_repl(self, function: Any, *args: Any) -> None:
+        loop = self.runtime.loop
+        try:
+            self.runtime.realm.call(function, None, *args)
+        except js.ThrownError as error:
+            handled = False
+            if loop.process is not None:
+                try:
+                    handled = bool(
+                        self.runtime.realm.call(
+                            loop.process.get("uncaughtException"),
+                            None,
+                            error.value,
+                            "uncaughtException",
+                        )
+                    )
+                except js.ThrownError as inner:
+                    _write_line(self.runtime.stdout, self._format_uncaught(inner.value))
+                    handled = True
+            if not handled:
+                _write_line(self.runtime.stdout, self._format_uncaught(error.value))
+        self._drain_queues()
+
+    def run_due_timers(self) -> None:
+        """Run due timers and immediates without terminating on JS exceptions."""
+        loop = self.runtime.loop
+        now = loop.clock()
+        first = loop._first_timer()
+        due = []
+        while first is not None and first.due <= now:
+            heapq.heappop(loop._heap)
+            due.append(first)
+            first = loop._first_timer()
+        for timer in due:
+            if loop._timers.get(timer.value) is timer:
+                del loop._timers[timer.value]
+                self._call_in_repl(loop.run_timer, timer.value)
+        for value in list(loop._immediates):
+            if loop._immediates.pop(value, None) is not None:
+                self._call_in_repl(loop.run_immediate, value)
+
+    def _drain_without_exit(self) -> None:
+        """Run nextTicks, microtasks, and due 0ms timers without killing REPL."""
+        self._drain_queues()
+        self.run_due_timers()
 
     def feed_line(self, line: str) -> str | None:
         """Process one input line (including dot commands and continuations)."""
@@ -798,12 +846,84 @@ def _save_readline_history(path: str | None) -> None:
         pass
 
 
-def _read_line(runtime: Runtime, prompt: str, use_readline: bool) -> str:
+def _stdin_fd(stdin: Any) -> int | None:
+    try:
+        return int(stdin.fileno())
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _has_buffered_stdin(stdin: Any) -> bool:
+    buf = getattr(stdin, "buffer", None)
+    if buf is None:
+        return False
+    peek = getattr(buf, "peek", None)
+    if peek is None:
+        return False
+    try:
+        return bool(peek(1))
+    except (OSError, ValueError):
+        return False
+
+
+def _next_timer_delay_seconds(session: ReplSession) -> float | None:
+    loop = session.runtime.loop
+    if loop._immediates:
+        return 0.0
+    first = loop._first_timer()
+    if first is None:
+        return None
+    return max(0.001, (first.due - loop.clock()) / 1000.0)
+
+
+def _read_line(session: ReplSession, prompt: str, use_readline: bool) -> str:
+    runtime = session.runtime
+    if (
+        use_readline
+        and hasattr(signal, "setitimer")
+        and hasattr(signal, "SIGALRM")
+        and threading.current_thread() is threading.main_thread()
+    ):
+        prev_handler = signal.getsignal(signal.SIGALRM)
+
+        def _arm() -> None:
+            delay = _next_timer_delay_seconds(session)
+            if delay is not None:
+                signal.setitimer(signal.ITIMER_REAL, delay)
+
+        def _on_alarm(_signum: int, _frame: Any) -> None:
+            session.run_due_timers()
+            _arm()
+
+        signal.signal(signal.SIGALRM, _on_alarm)
+        try:
+            session.run_due_timers()
+            _arm()
+            return input(prompt)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, prev_handler)
+
     if use_readline:
         return input(prompt)
+
     if prompt:
         runtime.stdout.write(prompt)
         runtime.stdout.flush()
+
+    fd = _stdin_fd(runtime.stdin)
+    if fd is not None and not _has_buffered_stdin(runtime.stdin):
+        try:
+            with selectors.SelectSelector() as selector:
+                selector.register(fd, selectors.EVENT_READ)
+                while not _has_buffered_stdin(runtime.stdin):
+                    session.run_due_timers()
+                    delay = _next_timer_delay_seconds(session)
+                    if selector.select(delay):
+                        break
+        except (OSError, ValueError):
+            pass
+
     line = runtime.stdin.readline()
     if line == "":
         raise EOFError
@@ -835,7 +955,7 @@ def start_repl(
     try:
         while not session.finished:
             try:
-                line = _read_line(runtime, session.prompt, use_readline)
+                line = _read_line(session, session.prompt, use_readline)
             except EOFError:
                 if session.editor_mode:
                     _write_line(runtime.stdout)
