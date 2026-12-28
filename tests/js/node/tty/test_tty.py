@@ -13,6 +13,8 @@ import sys
 import termios
 from pathlib import Path
 
+import pytest
+
 from fastenough.js.node import Runtime
 
 COLOR_CASES = json.loads(
@@ -344,3 +346,49 @@ def test_tty_not_loaded_until_needed():
         assert "tty" not in loaded
     finally:
         Runtime._builtin_source = orig  # type: ignore[method-assign]
+
+
+# What Node 26.15.0 writes for `console.error(3, "s"); console.log({a: 1})`
+# to pipes: FORCE_COLOR colours a pipe too, unless NO_COLOR,
+# NODE_DISABLE_COLORS or TERM=dumb is set.
+_PLAIN = "3 s\n{ a: 1 }\n"
+_COLOURED = "\x1b[33m3\x1b[39m s\n{ a: \x1b[33m1\x1b[39m }\n"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, _PLAIN),
+        ({"FORCE_COLOR": "0"}, _PLAIN),
+        ({"FORCE_COLOR": "1"}, _COLOURED),
+        ({"FORCE_COLOR": ""}, _COLOURED),
+        ({"FORCE_COLOR": "3"}, _COLOURED),
+        ({"FORCE_COLOR": "false"}, _PLAIN),
+        ({"NO_COLOR": "1", "FORCE_COLOR": "1"}, _PLAIN),
+        ({"TERM": "dumb", "FORCE_COLOR": "1"}, _PLAIN),
+        ({"NODE_DISABLE_COLORS": "1", "FORCE_COLOR": "1"}, _PLAIN),
+    ],
+)
+def test_console_colours_a_pipe_under_force_color(env, expected):
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("FORCE_COLOR", "NO_COLOR", "NODE_DISABLE_COLORS")
+    }
+    base["TERM"] = "xterm-256color"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "fastenough.js",
+            "-e",
+            'console.error(3, "s"); console.log({a: 1})',
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env={**base, **env},
+        text=True,
+        check=True,
+    )
+    assert result.stdout == expected

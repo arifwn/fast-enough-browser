@@ -17,13 +17,19 @@ function inspect() {
   return inspector;
 }
 
+// Node's shouldColorize: with FORCE_COLOR set, also a stream that is no
+// terminal is coloured when the colour depth is over 2 bits; NO_COLOR,
+// NODE_DISABLE_COLORS and TERM=dumb still win, as Node 26.15.0 shows.
 function colorsFor(stream) {
-  if (stream.isTTY !== true) return false;
   const env = stdio.env('FORCE_COLOR');
-  if (env !== undefined) return env !== '0';
-  return stdio.env('NO_COLOR') === undefined &&
-    stdio.env('NODE_DISABLE_COLORS') === undefined &&
-    stdio.env('TERM') !== 'dumb';
+  if (env === undefined && stream.isTTY !== true) return false;
+  if (stdio.env('NO_COLOR') !== undefined ||
+      stdio.env('NODE_DISABLE_COLORS') !== undefined ||
+      stdio.env('TERM') === 'dumb') {
+    return false;
+  }
+  if (env === undefined) return true;
+  return require('tty').WriteStream.prototype.getColorDepth.call(null) > 2;
 }
 
 // process.stdout or stderr without loading process: once it is there, its
