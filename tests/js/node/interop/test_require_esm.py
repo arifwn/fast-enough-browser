@@ -51,20 +51,6 @@ def test_a_syntax_error_of_a_required_module_shows_its_line(run):
     assert "SyntaxError:" in err
 
 
-def test_top_level_await_is_found_by_running_the_graph(run):
-    # A known difference: Node finds it before anything runs and prints only
-    # the code. Here what comes before the first await has run, and a later
-    # rejection is not reported.
-    files = {
-        "main.js": "try { require('./t.mjs'); } catch (e) { console.log(e.code); }",
-        "s.mjs": "console.log('dependency');",
-        "t.mjs": "import './s.mjs'; console.log('before'); await null;\n"
-        "throw new Error('later');",
-    }
-    expected = "dependency\nbefore\nERR_REQUIRE_ASYNC_MODULE\n"
-    assert run(files) == (0, expected, "")
-
-
 def test_create_require_loads_an_es_module(run):
     files = {
         "main.js": "const m = require('module').createRequire(__filename);\n"
@@ -83,12 +69,3 @@ def test_a_module_that_import_is_waiting_for(run):
         "t.mjs": "await new Promise((r) => setTimeout(r, 5)); export const a = 1;",
     }
     assert run(files) == (0, "ERR_REQUIRE_ASYNC_MODULE\n1\n", "")
-
-
-def test_an_es_module_importing_the_commonjs_that_requires_it(run):
-    # Node's message names the specifier and the importer.
-    files = {
-        "main.js": "try { require('./f.mjs'); } catch (e) { console.log(e.code); }",
-        "f.mjs": "import './main.js';",
-    }
-    assert run(files) == (0, "ERR_REQUIRE_CYCLE_MODULE\n", "")

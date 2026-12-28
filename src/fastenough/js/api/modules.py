@@ -122,3 +122,11 @@ class Module(Protocol):
         a name it was not made with, ``TypeError`` for another module.
         """
         ...
+
+    def is_graph_async(self) -> bool:
+        """``IsGraphAsync``: whether this module, or any module it imports,
+        directly or not, has top-level ``await``. A synthetic or JSON module
+        has none. It only reads, and ``import()`` is not part of the graph.
+        ``ValueError`` before :meth:`link` has succeeded.
+        """
+        ...

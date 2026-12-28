@@ -404,6 +404,274 @@
    "stdout": "ERR_REQUIRE_CYCLE_MODULE\n"
   },
   {
+   "name": "top-level await runs nothing",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const show = (e) => console.log(e.name, e.code, Object.keys(e),",
+     "  e.message.split(__dirname).join(\"<dir>\"),",
+     "  e.requireStack.map((s) => s.slice(__dirname.length)));",
+     "try { require('./t.mjs'); } catch (e) { show(e); }",
+     "try { require('./t.mjs'); } catch (e) { console.log(e.code); }",
+     "console.log(Object.keys(require.cache).length, module.children.length);",
+     "import('./t.mjs').then((ns) => console.log('imported', ns.a));"
+    ],
+    "s.mjs": [
+     "console.log('dependency');"
+    ],
+    "t.mjs": [
+     "import './s.mjs'; console.log('before'); await null;",
+     "console.log('after'); export const a = 1;"
+    ]
+   },
+   "stdout": "Error ERR_REQUIRE_ASYNC_MODULE [ 'code' ] require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/t.mjs\nRequire stack:\n- <dir>/main.js [ '/main.js' ]\nERR_REQUIRE_ASYNC_MODULE\n1 0\ndependency\nbefore\nafter\nimported 1\n"
+  },
+  {
+   "name": "top-level await that import has finished",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "import('./t.mjs').then(() => {",
+     "  attempt('./t.mjs');",
+     "  attempt('./u.mjs');",
+     "});"
+    ],
+    "t.mjs": [
+     "await null; export const a = 1;"
+    ],
+    "u.mjs": [
+     "import './t.mjs';"
+    ]
+   },
+   "stdout": "./t.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/t.mjs\nRequire stack:\n- <dir>/main.js\n./u.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/u.mjs\nRequire stack:\n- <dir>/main.js\n"
+  },
+  {
+   "name": "top-level await that import is evaluating",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "import('./t.mjs').then(() => console.log('t done'));",
+     "setTimeout(() => { attempt('./t.mjs'); attempt('./e.mjs'); }, 3);"
+    ],
+    "t.mjs": [
+     "await new Promise((r) => setTimeout(r, 30));"
+    ],
+    "e.mjs": [
+     "console.log('e'); import './t.mjs';"
+    ]
+   },
+   "stdout": "./t.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/t.mjs\nRequire stack:\n- <dir>/main.js\n./e.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/e.mjs\nRequire stack:\n- <dir>/main.js\nt done\n"
+  },
+  {
+   "name": "top-level await that import has failed",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "import('./t.mjs').catch((e) => { console.log(e.message); attempt('./t.mjs'); });"
+    ],
+    "t.mjs": [
+     "await null; throw new Error('boom');"
+    ]
+   },
+   "stdout": "boom\n./t.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/t.mjs\nRequire stack:\n- <dir>/main.js\n"
+  },
+  {
+   "name": "a cycle through a CommonJS file that import is evaluating",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import x from './c.cjs'; console.log('main', x);"
+    ],
+    "c.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "exports.a = 1; attempt('./e.mjs'); attempt('./e.mjs'); exports.b = 2;",
+     "setTimeout(() => attempt('./e.mjs'), 1);"
+    ],
+    "e.mjs": [
+     "console.log('e'); import v from './c.cjs'; export const w = v;"
+    ]
+   },
+   "stdout": "./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import Module ./c.cjs in a cycle. (from <dir>/e.mjs)\n./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import Module ./c.cjs in a cycle. (from <dir>/e.mjs)\nmain { a: 1, b: 2 }\ne\n./e.mjs [Module: null prototype] { w: { a: 1, b: 2 } }\n"
+  },
+  {
+   "name": "a cycle through a CommonJS file that require is running",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "require('./c.cjs');"
+    ],
+    "c.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "exports.a = 1; attempt('./e.mjs'); attempt('./e.mjs'); exports.b = 2;",
+     "setTimeout(() => attempt('./e.mjs'), 1);"
+    ],
+    "e.mjs": [
+     "import './s.mjs'; import v from './c.cjs'; export const w = v;"
+    ],
+    "s.mjs": [
+     "console.log('s');"
+    ]
+   },
+   "stdout": "./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./c.cjs in a cycle. (from <dir>/e.mjs)\n./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./c.cjs in a cycle. (from <dir>/e.mjs)\ns\n./e.mjs [Module: null prototype] { w: { a: 1, b: 2 } }\n"
+  },
+  {
+   "name": "a cycle found deeper in the graph",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import './c.cjs'; import './d.cjs';"
+    ],
+    "d.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./e.mjs');"
+    ],
+    "c.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./e.mjs');"
+    ],
+    "e.mjs": [
+     "import './s.mjs'; import './f.mjs'; export const ok = 1;"
+    ],
+    "f.mjs": [
+     "export * from './c.cjs';"
+    ],
+    "s.mjs": [
+     "console.log('s');"
+    ]
+   },
+   "stdout": "./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import Module ./c.cjs in a cycle. (from <dir>/f.mjs)\ns\n./e.mjs [Module: null prototype] { ok: 1 }\n"
+  },
+  {
+   "name": "a cycle before top-level await",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "require('./c.cjs');"
+    ],
+    "c.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./e.mjs');"
+    ],
+    "e.mjs": [
+     "import './c.cjs'; await 1;"
+    ]
+   },
+   "stdout": "./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./c.cjs in a cycle. (from <dir>/e.mjs)\n"
+  },
+  {
+   "name": "a cycle to ES modules that are being evaluated",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import './a.mjs'; console.log('main');"
+    ],
+    "a.mjs": [
+     "import './c.cjs';"
+    ],
+    "c.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./e.mjs'); attempt('./a.mjs'); attempt('./main.mjs');"
+    ],
+    "e.mjs": [
+     "import './a.mjs';"
+    ]
+   },
+   "stdout": "./e.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot import Module ./a.mjs in a cycle. (from <dir>/e.mjs)\n./a.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/a.mjs in a cycle. (from <dir>/c.cjs) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.\n./main.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/main.mjs in a cycle. (from <dir>/c.cjs) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.\nmain\n"
+  },
+  {
+   "name": "a CommonJS file of the graph that has not run yet",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import './c.cjs'; import './d.cjs'; console.log('main');"
+    ],
+    "c.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./e.mjs'); console.log('c done');"
+    ],
+    "d.cjs": [
+     "console.log('d'); exports.d = 1;"
+    ],
+    "e.mjs": [
+     "import d from './d.cjs'; export const w = d;"
+    ]
+   },
+   "stdout": "d\n./e.mjs [Module: null prototype] { w: { d: 1 } }\nc done\nmain\n"
+  },
+  {
    "name": "required while the graph waits for it",
    "main": "main.mjs",
    "files": {

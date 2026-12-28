@@ -23,12 +23,14 @@ const { push, splice, indexOf, join, slice: arraySlice } = Array.prototype;
 const { startsWith, endsWith, slice, split, lastIndexOf } = String.prototype;
 const StringIndexOf = String.prototype.indexOf;
 const { get: parentOf, set: setParent } = WeakMap.prototype;
-const { add: addTo, has: isIn } = WeakSet.prototype;
+const { add: addTo, has: isIn, delete: deleteFrom } = WeakSet.prototype;
 const call = (fn, self, ...args) => ReflectApply(fn, self, args);
 
 const parents = new WeakMap();
 // The modules that are ES modules.
 const esModules = new WeakSet();
+// The modules whose wrapper is running.
+const executing = new WeakSet();
 // The main module, once the program has one.
 let mainModule;
 
@@ -302,22 +304,34 @@ function makeRequireFunction(module) {
   return require;
 }
 
-Module.prototype._compile = function _compile(content, filename) {
-  const compiled = binding.compile(content, filename);
+// `format` is "commonjs", "module", or nothing: then the syntax decides.
+Module.prototype._compile = function _compile(content, filename, format) {
+  const compiled = binding.compile(content, filename, format || '',
+                                   this === mainModule);
+  if (compiled === null) {
+    requireESModule(this, filename);
+    return undefined;
+  }
   const exports = this.exports;
-  return ReflectApply(compiled, exports, [
-    exports, makeRequireFunction(this), this, filename,
-    binding.dirname(filename),
-  ]);
+  call(addTo, executing, this);
+  try {
+    return ReflectApply(compiled, exports, [
+      exports, makeRequireFunction(this), this, filename,
+      binding.dirname(filename),
+    ]);
+  } finally {
+    call(deleteFrom, executing, this);
+  }
 };
 
 Module._extensions['.js'] = function js(module, filename) {
   // `format` first, which reports a broken package.json.
-  if (binding.format(filename) === 'module') {
+  const format = binding.format(filename);
+  if (format === 'module') {
     requireESModule(module, filename);
     return;
   }
-  module._compile(binding.readFile(filename), filename);
+  module._compile(binding.readFile(filename), filename, format || undefined);
 };
 
 Module._extensions['.json'] = function json(module, filename) {
@@ -370,8 +384,27 @@ function makeEvalModule(name) {
   return module;
 }
 
+// Whether the CommonJS file `filename` is running: an ES module loaded by
+// `require` cannot import it then.
+function isExecuting(filename) {
+  const module = Module._cache[filename];
+  return module !== undefined && call(isIn, executing, module);
+}
+
+// As Node, emitted at once, so that it comes before the error.
+function warnNotModule(filename) {
+  const warning = new SafeError(
+    `Failed to load the ES module: ${filename}. Make sure to set "type": ` +
+    '"module" in the nearest package.json file or use the .mjs extension.');
+  warning.name = 'Warning';
+  requireBuiltin('process').emit('warning', warning);
+}
+
 function runMain(filename) {
   Module._load(filename, null, true);
 }
 
-module.exports = { Module, makeEvalModule, makeRequireFunction, runMain };
+module.exports = {
+  Module, isExecuting, makeEvalModule, makeRequireFunction, runMain,
+  warnNotModule,
+};

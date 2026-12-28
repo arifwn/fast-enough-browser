@@ -1,0 +1,668 @@
+[
+ {
+  "name": "import",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "import { sep } from 'node:path';",
+    "export const a = sep;"
+   ]
+  },
+  "stdout": "./x.js [Module: null prototype] { a: '/' }\n",
+  "stderr": ""
+ },
+ {
+  "name": "export",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x.js [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "top-level await",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "console.log('x'); await 1;"
+   ]
+  },
+  "stdout": "./x.js Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/x.js\nRequire stack:\n- <dir>/main.js\n",
+  "stderr": ""
+ },
+ {
+  "name": "top-level for await",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "for await (const a of []) {}"
+   ]
+  },
+  "stdout": "./x.js Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/x.js\nRequire stack:\n- <dir>/main.js\n",
+  "stderr": ""
+ },
+ {
+  "name": "import.meta",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "export const name = import.meta.url.split('/').pop();"
+   ]
+  },
+  "stdout": "./x.js [Module: null prototype] { name: 'x.js' }\n",
+  "stderr": ""
+ },
+ {
+  "name": "no extension",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x');"
+   ],
+   "x": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "another extension",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.foo');"
+   ],
+   "x.foo": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x.foo [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "another extension under commonjs",
+  "files": {
+   "package.json": [
+    "{ \"type\": \"commonjs\" }"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.foo');"
+   ],
+   "x.foo": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x.foo [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "no extension under module",
+  "files": {
+   "package.json": [
+    "{ \"type\": \"module\" }"
+   ],
+   "main.js": [
+    "import { createRequire } from 'node:module';",
+    "console.log(createRequire(import.meta.url)('./x'));"
+   ],
+   "x": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "[Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "no package.json",
+  "files": {
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x.js [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "an unknown type",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./p/x.js');"
+   ],
+   "p/package.json": [
+    "{ \"type\": \"weird\" }"
+   ],
+   "p/x.js": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./p/x.js [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "inside node_modules",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('d');"
+   ],
+   "node_modules/d/index.js": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "d [Module: null prototype] { __esModule: true, default: 1 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "a hashbang",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "#!/usr/bin/env node",
+    "export default 3;"
+   ]
+  },
+  "stdout": "./x.js [Module: null prototype] { __esModule: true, default: 3 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "module.exports as an export name",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "const a = 5; export { a as 'module.exports' };"
+   ]
+  },
+  "stdout": "./x.js 5\n",
+  "stderr": ""
+ },
+ {
+  "name": "a wrapper name declared again",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "const module = 1; const require = 2; console.log(module + require);"
+   ]
+  },
+  "stdout": "3\n./x.js [Module: null prototype] {  }\n",
+  "stderr": ""
+ },
+ {
+  "name": "what CommonJS can parse stays CommonJS",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "var await = 1; await (1); import(\"fs\"); module.exports = 2;"
+   ]
+  },
+  "stdout": "./x.js TypeError undefined await is not a function\n",
+  "stderr": ""
+ },
+ {
+  "name": "await inside a function",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "function f() { await 1; }"
+   ]
+  },
+  "stdout": "./x.js SyntaxError undefined \n",
+  "stderr": ""
+ },
+ {
+  "name": "await that no module allows either",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "await 1; return;"
+   ]
+  },
+  "stdout": "./x.js SyntaxError undefined \n",
+  "stderr": ""
+ },
+ {
+  "name": "type commonjs",
+  "files": {
+   "package.json": [
+    "{ \"type\": \"commonjs\" }"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "for (const name of ['./a.js', './b.js', './c.js', './d', './e.js', './e.js']) {",
+    "  attempt(name);",
+    "}"
+   ],
+   "a.js": [
+    "export default 1;"
+   ],
+   "b.js": [
+    "console.log(import.meta);"
+   ],
+   "c.js": [
+    "await 1;"
+   ],
+   "d": [
+    "import 'fs';"
+   ],
+   "e.js": [
+    "const = 1;"
+   ]
+  },
+  "stdout": "./a.js SyntaxError undefined \n./b.js SyntaxError undefined \n./c.js SyntaxError undefined \n./d SyntaxError undefined \n./e.js SyntaxError undefined \n./e.js SyntaxError undefined \n",
+  "stderr": "(node:<pid>) Warning: Failed to load the ES module: <dir>/a.js. Make sure to set \"type\": \"module\" in the nearest package.json file or use the .mjs extension.\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:<pid>) Warning: Failed to load the ES module: <dir>/b.js. Make sure to set \"type\": \"module\" in the nearest package.json file or use the .mjs extension.\n(node:<pid>) Warning: Failed to load the ES module: <dir>/c.js. Make sure to set \"type\": \"module\" in the nearest package.json file or use the .mjs extension.\n(node:<pid>) Warning: Failed to load the ES module: <dir>/d. Make sure to set \"type\": \"module\" in the nearest package.json file or use the .mjs extension.\n"
+ },
+ {
+  "name": "a .cjs file",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.cjs');"
+   ],
+   "x.cjs": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x.cjs SyntaxError undefined \n",
+  "stderr": "(node:<pid>) Warning: Failed to load the ES module: <dir>/x.cjs. Make sure to set \"type\": \"module\" in the nearest package.json file or use the .mjs extension.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+ },
+ {
+  "name": "broken both ways",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./a.js'); attempt('./b.js'); attempt('./c.js');"
+   ],
+   "a.js": [
+    "const = 1;"
+   ],
+   "b.js": [
+    "import a from 'fs';",
+    "const = 1;"
+   ],
+   "c.js": [
+    "export const a = ;"
+   ]
+  },
+  "stdout": "./a.js SyntaxError undefined \n./b.js SyntaxError undefined \n./c.js SyntaxError undefined \n",
+  "stderr": ""
+ },
+ {
+  "name": "an imported file with no type, which warns",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "import y from './y.js'; import z from './z.js'; export default y + z;"
+   ],
+   "y.js": [
+    "export default 7;"
+   ],
+   "z.js": [
+    "export default 1;"
+   ]
+  },
+  "stdout": "./x.js [Module: null prototype] { __esModule: true, default: 8 }\n",
+  "stderr": "(node:<pid>) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file://<dir>/y.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to <dir>/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+ },
+ {
+  "name": "loaded once",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const a = require('./x.js');",
+    "const b = require('./x.js');",
+    "console.log(a === b, require('./y.mjs').default === a.default);",
+    "import('./x.js').then((ns) => console.log(ns === a, ns.default === a.default));"
+   ],
+   "x.js": [
+    "console.log('x'); export default {};"
+   ],
+   "y.mjs": [
+    "import a from './x.js'; export default a;"
+   ]
+  },
+  "stdout": "x\ntrue true\nfalse true\n",
+  "stderr": ""
+ },
+ {
+  "name": "import() before require",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "import('./x.js').then((ns) => console.log(require('./x.js') === ns, ns));"
+   ],
+   "x.js": [
+    "console.log('x'); export const a = 1;"
+   ]
+  },
+  "stdout": "x\ntrue [Module: null prototype] { a: 1 }\n",
+  "stderr": "(node:<pid>) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file://<dir>/x.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to <dir>/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+ },
+ {
+  "name": "a cycle back to CommonJS",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const attempt = (name) => {",
+    "  try {",
+    "    console.log(name, require(name));",
+    "  } catch (e) {",
+    "    const message = e.name === \"SyntaxError\" ? \"\"",
+    "      : e.message.split(__dirname).join(\"<dir>\");",
+    "    console.log(name, e.name, e.code, message);",
+    "  }",
+    "};",
+    "attempt('./x.js');"
+   ],
+   "x.js": [
+    "import './main.js';"
+   ]
+  },
+  "stdout": "./x.js Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./main.js in a cycle. (from <dir>/x.js)\n",
+  "stderr": ""
+ },
+ {
+  "name": "_compile with no file",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const Module = require('node:module');",
+    "const m = new Module(__dirname + '/z.js', module);",
+    "m._compile('export default 4;', __dirname + '/z.js');",
+    "console.log(m.exports);"
+   ]
+  },
+  "stdout": "[Module: null prototype] { __esModule: true, default: 4 }\n",
+  "stderr": ""
+ },
+ {
+  "name": "_compile as a module",
+  "files": {
+   "package.json": [
+    "{}"
+   ],
+   "main.js": [
+    "const Module = require('node:module');",
+    "const m = new Module(__filename, module);",
+    "m._compile('export default 9', __filename, 'module');",
+    "console.log(m.exports);"
+   ]
+  },
+  "stdout": "[Module: null prototype] { __esModule: true, default: 9 }\n",
+  "stderr": ""
+ }
+]
