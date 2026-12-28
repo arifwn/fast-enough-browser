@@ -89,5 +89,23 @@ E('ERR_NOT_SUPPORTED_YET',
 // js-node-runtime.
 
 // js-node-lib.
+E('ERR_UNHANDLED_ERROR', (err = undefined) => {
+  let text;
+  if (err === undefined) text = 'undefined';
+  else if (err === null) text = 'null';
+  else if (typeof err === 'string') text = `'${err}'`;
+  else if (typeof err === 'bigint') text = `${String(err)}n`;
+  else if (typeof err === 'object') {
+    try {
+      const util = require('util');
+      text = util.inspect(err);
+    } catch {
+      text = String(err);
+    }
+  } else {
+    text = String(err);
+  }
+  return `Unhandled error. (${text})`;
+});
 
 module.exports = { codes, E, describeReceived };

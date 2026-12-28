@@ -1,0 +1,253 @@
+{
+  "exports": {
+    "sameEventEmitter": true,
+    "defaultMaxListeners": 10,
+    "captureRejections": false,
+    "errorMonitorType": "symbol",
+    "errorMonitorKeyFor": "undefined",
+    "captureRejectionSymbolKeyFor": "nodejs.rejection"
+  },
+  "basicOrder": {
+    "emptyEmit": false,
+    "chain": true,
+    "has1": true,
+    "has2": true,
+    "log": [
+      [
+        "f4",
+        10
+      ],
+      [
+        "f2",
+        true,
+        10,
+        20
+      ],
+      [
+        "f1",
+        true,
+        10,
+        20
+      ],
+      [
+        "f3",
+        10
+      ],
+      [
+        "f2",
+        true,
+        30,
+        40
+      ],
+      [
+        "f1",
+        true,
+        30,
+        40
+      ]
+    ],
+    "remaining": 2
+  },
+  "onceRemoval": {
+    "rawLen1": 1,
+    "rawIsWrapper": true,
+    "unwrappedIsOrig": true,
+    "countWithOrig": 1,
+    "countAfter": 0,
+    "calls": []
+  },
+  "duplicateOff": [
+    "a",
+    "b"
+  ],
+  "mutateDuringEmit": [
+    "f1",
+    "f2",
+    "f1",
+    "f3"
+  ],
+  "removeAll": {
+    "namesBefore": [
+      "removeListener",
+      "a",
+      "b",
+      "sym:s1",
+      "sym:s2"
+    ],
+    "countAAfterUndef": 1,
+    "countAAfterNamed": 0,
+    "namesAfterAll": [],
+    "remLog": [
+      [
+        "a",
+        "fnA"
+      ],
+      [
+        "b",
+        "fnB"
+      ],
+      [
+        "s1",
+        "fnS1"
+      ],
+      [
+        "s2",
+        "fnB"
+      ]
+    ]
+  },
+  "newListener": [
+    [
+      "new",
+      "e",
+      "outer"
+    ],
+    [
+      "new",
+      "e",
+      "inner"
+    ],
+    "inner",
+    "outer"
+  ],
+  "errors": {
+    "mon": [
+      "undefined",
+      "boom",
+      "42",
+      "null",
+      "bad",
+      "undefined"
+    ],
+    "caught": [
+      {
+        "code": "ERR_UNHANDLED_ERROR",
+        "name": "Error",
+        "message": "Unhandled error. (undefined)",
+        "hasContext": true,
+        "context": "UNDEF"
+      },
+      {
+        "code": "ERR_UNHANDLED_ERROR",
+        "name": "Error",
+        "message": "Unhandled error. ('boom')",
+        "hasContext": true,
+        "context": "boom"
+      },
+      {
+        "code": "ERR_UNHANDLED_ERROR",
+        "name": "Error",
+        "message": "Unhandled error. (42)",
+        "hasContext": true,
+        "context": 42
+      },
+      {
+        "code": "ERR_UNHANDLED_ERROR",
+        "name": "Error",
+        "message": "Unhandled error. (null)",
+        "hasContext": true,
+        "context": null
+      },
+      {
+        "code": null,
+        "name": "TypeError",
+        "message": "bad",
+        "hasContext": false,
+        "context": "UNDEF"
+      },
+      {
+        "code": "ERR_UNHANDLED_ERROR",
+        "name": "Error",
+        "message": "Unhandled error. (undefined)",
+        "context": "UNDEF"
+      }
+    ]
+  },
+  "maxAndModule": {
+    "initial": 10,
+    "afterSet": 3,
+    "afterModSet": 7,
+    "modCount": 2,
+    "modListeners": [
+      true,
+      true
+    ]
+  },
+  "subclass": {
+    "mInst": true,
+    "lInst": true,
+    "seen": 5
+  },
+  "validationErrors": {
+    "onInvalid": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"listener\" argument must be of type function. Received type number (123)"
+    },
+    "offInvalid": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"listener\" argument must be of type function. Received type string ('no')"
+    },
+    "onceInvalid": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"listener\" argument must be of type function. Received null"
+    },
+    "setMaxNeg": {
+      "code": "ERR_OUT_OF_RANGE",
+      "name": "RangeError",
+      "message": "The value of \"setMaxListeners\" is out of range. It must be >= 0. Received -1"
+    },
+    "setMaxNaN": {
+      "code": "ERR_OUT_OF_RANGE",
+      "name": "RangeError",
+      "message": "The value of \"setMaxListeners\" is out of range. It must be >= 0. Received NaN"
+    },
+    "setMaxStr": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"setMaxListeners\" argument must be of type number. Received type string ('abc')"
+    },
+    "defMaxNeg": {
+      "code": "ERR_OUT_OF_RANGE",
+      "name": "RangeError",
+      "message": "The value of \"defaultMaxListeners\" is out of range. It must be >= 0. Received -1"
+    },
+    "defMaxStr": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"defaultMaxListeners\" argument must be of type number. Received type string ('x')"
+    },
+    "capRejStr": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"EventEmitter.captureRejections\" property must be of type boolean. Received type string ('yes')"
+    },
+    "modSetMaxNeg": {
+      "code": "ERR_OUT_OF_RANGE",
+      "name": "RangeError",
+      "message": "The value of \"setMaxListeners\" is out of range. It must be >= 0. Received -1"
+    },
+    "modSetMaxObj": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"eventTargets\" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object"
+    },
+    "modGetEvObj": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"emitter\" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object"
+    },
+    "modGetMaxObj": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"emitter\" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object"
+    },
+    "modCountObj": {
+      "code": "ERR_INVALID_ARG_TYPE",
+      "name": "TypeError",
+      "message": "The \"emitter\" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object"
+    }
+  }
+}
