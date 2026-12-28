@@ -82,6 +82,9 @@ function requireBuiltin(id) {
 const lazyGlobals = [
   // js-node-runtime: console, process, timers, queueMicrotask.
   // js-node-lib: Buffer.
+  ['Buffer', 'buffer', 'Buffer'],
+  ['atob', 'buffer', 'atob'],
+  ['btoa', 'buffer', 'btoa'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {

@@ -107,5 +107,11 @@ E('ERR_UNHANDLED_ERROR', (err = undefined) => {
   }
   return `Unhandled error. (${text})`;
 });
+E('ERR_BUFFER_OUT_OF_BOUNDS', (name) => {
+  if (name) return `"${name}" is outside of buffer bounds`;
+  return 'Attempt to access memory outside buffer bounds';
+}, RangeError);
+E('ERR_UNKNOWN_ENCODING', 'Unknown encoding: %s', TypeError);
+E('ERR_INVALID_BUFFER_SIZE', 'Buffer size must be a multiple of %s', RangeError);
 
 module.exports = { codes, E, describeReceived };
