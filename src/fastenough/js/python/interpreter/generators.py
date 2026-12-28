@@ -23,6 +23,7 @@ from .driver import Suspend, close_frame, run_slice
 
 __all__ = [
     "GeneratorObject",
+    "close_dropped",
     "generator_body",
     "generator_resume",
     "generator_resume_abrupt",
@@ -36,14 +37,39 @@ COMPLETED = "completed"
 
 
 class _Collected(threading.local):
-    """The slices of collected generators that are waiting to be closed."""
+    """The slices of collected computations that are waiting to be closed."""
 
     def __init__(self) -> None:
-        self.slices: list[list[Generator[Any, Any, Any]]] = []
+        self.slices: list[tuple[list[Generator[Any, Any, Any]], Any]] = []
         self.closing = False
 
 
 _collected = _Collected()
+
+
+def close_dropped(frames: list[Generator[Any, Any, Any]], keep: Any = None) -> None:
+    """Close the slice of a generator or async body nothing refers to any
+    more, then let go of ``keep``, what its owner still referred to.
+
+    Closing a frame drops what it referred to, which may be another such
+    computation: a ``yield*`` chain, or async functions awaiting each other.
+    Left to Python each would close inside the one before and overflow its
+    stack, so only the outermost closes, one slice after another.
+    """
+    queue = _collected
+    queue.slices.append((frames, keep))
+    del keep
+    if queue.closing:
+        return
+    queue.closing = True
+    try:
+        while queue.slices:
+            frames, keep = queue.slices.pop()
+            while frames:  # top first
+                close_frame(frames.pop())
+            del keep
+    finally:
+        queue.closing = False
 
 
 class GeneratorObject(JSObject):
@@ -64,29 +90,12 @@ class GeneratorObject(JSObject):
         self.state = SUSPENDED_START
 
     def __del__(self) -> None:
-        """Close the slice of a generator nothing refers to any more.
-
-        Closing a frame drops what it referred to, which may be another
-        generator: a ``yield*`` chain. Left to Python each would close inside
-        the one before and overflow its stack, so only the outermost closes,
-        one slice after another.
-        """
+        """Close the slice of a generator nothing refers to any more."""
         frames = getattr(self, "frames", None)
         if not frames:
             return
         self.frames = None
-        queue = _collected
-        queue.slices.append(frames)
-        if queue.closing:
-            return
-        queue.closing = True
-        try:
-            while queue.slices:
-                frames = queue.slices.pop()
-                while frames:  # top first
-                    close_frame(frames.pop())
-        finally:
-            queue.closing = False
+        close_dropped(frames)
 
     def complete(self) -> None:
         self.state = COMPLETED
