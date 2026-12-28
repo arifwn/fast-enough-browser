@@ -181,4 +181,16 @@ E('ERR_FS_EISDIR', (syscall, path) =>
   `Path is a directory: ${syscall} returned EISDIR (is a directory) ${path}`
 );
 
+// js-node-esm.
+E('ERR_MODULE_NOT_FOUND', '%s');
+E('ERR_UNSUPPORTED_DIR_IMPORT', '%s');
+E('ERR_UNSUPPORTED_RESOLVE_REQUEST', '%s', TypeError);
+E('ERR_IMPORT_ATTRIBUTE_MISSING', '%s', TypeError);
+E('ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE', '%s', TypeError);
+E('ERR_IMPORT_ATTRIBUTE_UNSUPPORTED', '%s', TypeError);
+E('ERR_UNKNOWN_FILE_EXTENSION', '%s', TypeError);
+E('ERR_UNKNOWN_MODULE_FORMAT', '%s', RangeError);
+E('ERR_UNSUPPORTED_ESM_URL_SCHEME', '%s');
+E('ERR_INVALID_URL', '%s', TypeError);
+
 module.exports = { codes, E, describeReceived };

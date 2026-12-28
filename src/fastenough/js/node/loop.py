@@ -18,6 +18,7 @@ import itertools
 import logging
 import re
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import fastenough.js.api as js
@@ -65,6 +66,10 @@ class EventLoop:
         self._immediates: dict[Any, bool] = {}
         self._sequence = itertools.count()
         self._exit_code = 0
+        #: Asked when nothing is left to do, before ``exit``; a status that is
+        #: not ``None`` is the exit status (js-node-esm: an entry module still
+        #: waiting).
+        self.at_end: Callable[[], int | None] | None = None
         realm = runtime.realm
         # Taken before the program runs, so that it cannot replace them.
         self._is_error_value = realm.evaluate_script(
@@ -130,17 +135,21 @@ class EventLoop:
                 self._wait()
                 self._run_immediates()
             if self.process is None:
-                return 0
+                return self._end() or 0
             self._call_hook("beforeExit")
             self.drain()
             if not self._alive():
                 break
+        self._end()
         code = self._call_hook("exit")
         if code is _THREW:  # an ``uncaughtException`` listener took it
             code = self._call_hook("exit")
         # As Node: microtasks run after ``exit``, ``nextTick``s do not.
         self.runtime.agent.perform_microtask_checkpoint()
         return int(code) if isinstance(code, float) else 0
+
+    def _end(self) -> int | None:
+        return self.at_end() if self.at_end is not None else None
 
     def _run_timers(self) -> None:
         now = self.clock()

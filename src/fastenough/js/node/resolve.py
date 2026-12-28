@@ -28,19 +28,23 @@ from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
 from functools import cmp_to_key
 from typing import Any, Protocol
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 __all__ = [
     "BUILTIN_MODULES",
     "DEFAULT_CONDITIONS",
+    "ESM_CONDITIONS",
     "PREFIX_ONLY_MODULES",
+    "EsmResolver",
     "FileSystem",
     "OSFileSystem",
     "Resolution",
     "ResolveError",
     "Resolver",
+    "file_url",
     "is_builtin",
     "node_modules_paths",
+    "url_to_path",
 ]
 
 #: Node's built-in module names, a copy of ``lib/internal/bootstrap.js``'s
@@ -750,3 +754,289 @@ class Resolver:
             return os.path.normpath(os.path.join(root, subpath))
         # Node names the request as written here, without a require stack.
         raise ResolveError("MODULE_NOT_FOUND", f"Cannot find module '{where.subpath}'")
+
+
+# ES modules (js-node-esm) -----------------------------------------------
+#
+# Node's ``ESM_RESOLVE`` ("Modules: ECMAScript modules", "Resolution
+# algorithm specification"). Modules are URLs. The ``package.json`` reading
+# and the ``exports``/``imports`` matching are the CommonJS resolver's.
+
+ESM_CONDITIONS = ("node", "import", "default")
+
+#: What a ``pathToFileURL`` of Node leaves unencoded, besides letters, digits
+#: and ``-._``.
+_URL_SAFE = "/!$&'()*+,;=:@"
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_ENCODED_SEPARATOR = re.compile(r"%2f|%5c", re.IGNORECASE)
+
+
+def file_url(path: str) -> str:
+    """``pathToFileURL(path).href`` of an absolute path."""
+    quoted = quote(os.fsencode(path), safe=_URL_SAFE)
+    return "file://" + quoted.replace("~", "%7E")
+
+
+def url_to_path(url: str) -> str:
+    """The path of a ``file:`` URL."""
+    return os.fsdecode(unquote(urlsplit(url).path, errors="surrogateescape"))
+
+
+def _shown(url: str) -> str:
+    """A module as Node names it in messages."""
+    return url_to_path(url) if url.startswith("file:") else url
+
+
+def _join_url(base: str, reference: str) -> str:
+    """``new URL(reference, base).href`` for a ``file:`` base and a reference
+    that is a path.
+    """
+    reference = reference.replace("\\", "/")
+    joined = urlsplit(urljoin(base, reference))
+    if joined.netloc not in ("", "localhost"):
+        raise ResolveError(
+            "ERR_INVALID_FILE_URL_HOST",
+            'File URL host must be "localhost" or empty on linux',
+            kind="TypeError",
+        )
+    path = quote(joined.path, safe=_URL_SAFE + "%[]|^~")
+    path = re.sub(r"[\[\]|^~]", lambda m: f"%{ord(m[0]):02X}", path)
+    return urlunsplit(("file", "", path, joined.query, joined.fragment))
+
+
+class EsmResolver(Resolver):
+    """``import``'s resolution. It shares its ``package.json`` cache with the
+    program's CommonJS resolver.
+    """
+
+    def __init__(self, commonjs: Resolver) -> None:
+        super().__init__(commonjs.fs, commonjs._packages)
+        self.commonjs = commonjs
+
+    def resolve_import(
+        self,
+        specifier: str,
+        parent_url: str,
+        *,
+        conditions: Sequence[str] = ESM_CONDITIONS,
+    ) -> str:
+        """The URL ``specifier`` names in the module ``parent_url``. A failure
+        is a :class:`ResolveError`; for a missing file or a directory it has
+        the URL in ``props["url"]``.
+        """
+        try:
+            return self._resolve_import(specifier, parent_url, conditions)
+        except ResolveError as error:
+            if error.code != "ERR_INVALID_PACKAGE_CONFIG":
+                raise
+            where = f' while importing "{specifier}" from {_shown(parent_url)}'
+            message = error.message.removesuffix(".") + where + "."
+            raise ResolveError(error.code, message) from None
+
+    def _resolve_import(
+        self, specifier: str, parent_url: str, conditions: Sequence[str]
+    ) -> str:
+        if specifier.startswith("data:"):
+            return specifier
+        if is_builtin(specifier) or specifier.startswith("node:"):
+            return specifier if specifier.startswith("node:") else "node:" + specifier
+        relative = specifier.startswith("/") or _is_relative(specifier)
+        if not relative and _SCHEME.match(specifier):
+            if specifier[:5].lower() != "file:":
+                if re.fullmatch(r"https?://[^/?#]+", specifier):
+                    return specifier + "/"
+                return specifier
+            return self._finalize(
+                _join_url("file:///", specifier[5:]), parent_url, specifier
+            )
+        if not parent_url.startswith("file:"):
+            raise ResolveError(
+                "ERR_UNSUPPORTED_RESOLVE_REQUEST",
+                f'Failed to resolve module specifier "{specifier}" from '
+                f'"{parent_url}": Invalid relative URL or base scheme is not '
+                "hierarchical.",
+                kind="TypeError",
+            )
+        base = _shown(parent_url)
+        directory = os.path.dirname(url_to_path(parent_url))
+        if relative:
+            url = _join_url(parent_url, specifier)
+        elif specifier.startswith("#"):
+            found = self._import_map(specifier, directory, base, conditions)
+            if not os.path.isabs(found):
+                return "node:" + found.removeprefix("node:")
+            url = file_url(found)
+        else:
+            found = self._import_package(specifier, directory, base, conditions)
+            if not os.path.isabs(found):
+                return "node:" + found.removeprefix("node:")
+            url = file_url(found)
+        return self._finalize(url, parent_url, specifier)
+
+    def _finalize(self, url: str, parent_url: str, specifier: str) -> str:
+        """``finalizeResolution``: the file must be there; the URL of its real
+        path.
+        """
+        parts = urlsplit(url)
+        base = _shown(parent_url)
+        if _ENCODED_SEPARATOR.search(parts.path):
+            raise ResolveError(
+                "ERR_INVALID_MODULE_SPECIFIER",
+                f'Invalid module "{parts.path}" must not include encoded "/" or '
+                f'"\\" characters imported from {base}',
+                kind="TypeError",
+            )
+        path = url_to_path(url)
+        kind = self.fs.kind(path)
+        if kind == "dir":
+            code = "ERR_UNSUPPORTED_DIR_IMPORT"
+            message = (
+                f"Directory import '{path}' is not supported resolving ES "
+                f"modules imported from {base}"
+            )
+        elif kind != "file":
+            code = "ERR_MODULE_NOT_FOUND"
+            message = f"Cannot find module '{path}' imported from {base}"
+        else:
+            real = file_url(self.fs.realpath(path))
+            return urlunsplit(
+                ("file", "", urlsplit(real).path, parts.query, parts.fragment)
+            )
+        hint = self._hint(specifier, parent_url)
+        if hint is not None:
+            message += f'\nDid you mean to import "{hint}"?'
+        raise ResolveError(code, message, props={"url": url})
+
+    def _hint(self, specifier: str, parent_url: str) -> str | None:
+        """What ``require`` would have found, as a specifier."""
+        if not parent_url.startswith("file:") or _SCHEME.match(specifier):
+            return None
+        directory = os.path.dirname(url_to_path(parent_url))
+        try:
+            found = self.commonjs.resolve_require(specifier, directory)
+        except ResolveError:
+            return None
+        if found.format == "builtin":
+            return None
+        if specifier.startswith("/") or _is_relative(specifier):
+            hint = os.path.relpath(found.path, self.fs.realpath(directory))
+            return hint if hint.startswith("../") else "./" + hint
+        _, separator, rest = found.path.rpartition("/node_modules/")
+        return rest if separator else None
+
+    def _import_map(
+        self,
+        specifier: str,
+        directory: str,
+        base: str,
+        conditions: Sequence[str],
+    ) -> str:
+        """``PACKAGE_IMPORTS_RESOLVE``."""
+        if specifier == "#":
+            raise ResolveError(
+                "ERR_INVALID_MODULE_SPECIFIER",
+                f'Invalid module "{specifier}" is not a valid internal imports '
+                f"specifier name imported from {base}",
+                kind="TypeError",
+            )
+        package = self.scope(directory)
+        if package is not None and package.imports is not None:
+            found = self._match(
+                package.imports, specifier, package, True, base, conditions
+            )
+            if found is not None:
+                return found
+        where = f" in package {package.path}" if package is not None else ""
+        raise ResolveError(
+            "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+            f'Package import specifier "{specifier}" is not defined{where} '
+            f"imported from {base}",
+            kind="TypeError",
+        )
+
+    def _import_package(
+        self,
+        specifier: str,
+        directory: str,
+        base: str,
+        conditions: Sequence[str],
+    ) -> str:
+        """``PACKAGE_RESOLVE``: a path (not yet checked) or a built-in name."""
+        name = _PACKAGE_NAME.match(specifier)
+        if name is None or (specifier.startswith("@") and "/" not in specifier):
+            raise ResolveError(
+                "ERR_INVALID_MODULE_SPECIFIER",
+                f'Invalid module "{specifier}" is not a valid package name '
+                f"imported from {base}",
+                kind="TypeError",
+            )
+        subpath = "." + (name[2] or "")
+        own = self.scope(directory)
+        if (
+            own is not None
+            and own.exports is not None
+            and own.data.get("name") == name[1]
+        ):
+            return self._exports(own, subpath, base, conditions)
+        for modules in node_modules_paths(directory):
+            root = os.path.join(modules, name[1])
+            if self.fs.kind(root) != "dir":
+                continue
+            package = self.read_package(root)
+            if package is not None and package.exports is not None:
+                return self._exports(package, subpath, base, conditions)
+            if subpath == ".":
+                return self._legacy_main(root, base)
+            return root + name[2]
+        raise ResolveError(
+            "ERR_MODULE_NOT_FOUND",
+            f"Cannot find package '{name[1]}' imported from {base}",
+        )
+
+    def _legacy_main(self, root: str, base: str) -> str:
+        """``legacyMainResolve``: ``main``, then ``index``."""
+        package = self.read_package(root)
+        main = package.data.get("main") if package is not None else None
+        candidates = []
+        if isinstance(main, str) and main:
+            target = os.path.normpath(os.path.join(root, main))
+            candidates = [
+                target,
+                *(target + extension for extension in _EXTENSIONS),
+                *(os.path.join(target, "index" + e) for e in _EXTENSIONS),
+            ]
+        candidates += [os.path.join(root, "index" + e) for e in _EXTENSIONS]
+        for candidate in candidates:
+            if self.fs.kind(candidate) == "file":
+                return candidate
+        raise ResolveError(
+            "ERR_MODULE_NOT_FOUND",
+            f"Cannot find package '{os.path.join(root, 'index.js')}' imported "
+            f"from {base}",
+        )
+
+    def _package_resolve(self, request: str, where: _Target) -> str:
+        """A bare target of ``imports``."""
+        if is_builtin(request):
+            return request
+        base = where.base or where.package.directory
+        return self._import_package(
+            request, where.package.directory, base, where.conditions
+        )
+
+    def esm_format(self, filename: str) -> str | None:
+        """``ESM_FILE_FORMAT``: ``"module"``, ``"commonjs"``, ``"json"``,
+        ``"addon"`` or ``None`` for an unknown extension.
+        """
+        extension = os.path.splitext(filename)[1]
+        fixed = {
+            ".mjs": "module",
+            ".cjs": "commonjs",
+            ".json": "json",
+            ".node": "addon",
+        }
+        if extension in fixed:
+            return fixed[extension]
+        if extension not in (".js", ""):
+            return None
+        return "module" if self.package_type(filename) == "module" else "commonjs"
