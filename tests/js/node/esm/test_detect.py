@@ -159,3 +159,19 @@ def test_print_refuses_modules(tmp_path, arguments):
 
 def test_a_bad_input_type(tmp_path):
     assert command(tmp_path, "--input-type=x", "-e", "1")[0] == 9
+
+
+@pytest.mark.parametrize(
+    ("arguments", "stdin"),
+    [
+        (("--input-type=module", "-e", "{}"), ""),
+        (("-e", "import 'fs'; {}"), ""),
+        (("--input-type=module", "-"), "{}"),
+        (("-",), "import 'fs'; {}"),
+    ],
+)
+def test_module_code_has_no_require(tmp_path, arguments, stdin):
+    code = "console.log(typeof require, typeof __filename, typeof exports)"
+    arguments = [a.replace("{}", code) for a in arguments]
+    done = command(tmp_path, *arguments, stdin=stdin.replace("{}", code))
+    assert done == (0, "undefined undefined undefined\n", "")

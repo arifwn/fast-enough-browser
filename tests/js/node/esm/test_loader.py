@@ -268,3 +268,27 @@ def test_the_command_line(tree):
         }
     )
     assert command(root, "main.mjs", "x") == (0, f"A {root}/main.mjs x\n", "")
+
+
+@pytest.mark.parametrize(
+    ("main", "source"),
+    [
+        ("main.js", "import('./s.mjs');"),
+        ("main.mjs", "import('./s.mjs');"),
+        ("main.mjs", "await import('./s.mjs');"),
+    ],
+)
+def test_a_syntax_error_through_import_names_its_file(tree, main, source):
+    root = tree({main: source, "s.mjs": "\nexport const x = ;\n"})
+    code, _, err = run(root, main)
+    assert code == 1
+    assert err.startswith(f"file://{root}/s.mjs:2\nexport const x = ;\n")
+
+
+def test_bad_json_names_the_file(tree):
+    root = tree(
+        {"main.mjs": "import d from './b.json' with {type: 'json'};", "b.json": "{"}
+    )
+    code, _, err = run(root)
+    assert code == 1
+    assert f"SyntaxError: {root}/b.json: " in err

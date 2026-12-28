@@ -284,6 +284,9 @@ class EventLoop:
         realm = runtime.realm
         is_error = self._is_error(value)
         lines = []
+        # A file that did not parse is named, however the error got here
+        # (js-node-esm: a rejected ``import()`` has no frames of its own).
+        frames = runtime.syntax_frames(value) or frames
         place = self._locate(value if is_error else None, frames)
         if place is not None:
             if not is_error:

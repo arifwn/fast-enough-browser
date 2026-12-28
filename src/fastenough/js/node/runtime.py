@@ -229,7 +229,6 @@ class Runtime:
         ``module``, ``exports``, ``__filename`` (``url``) and ``__dirname``
         (``.``) as globals.
         """
-        self._define_eval_globals(url)
         input_type, printing = self._eval_options()
         try:
             if input_type == "module":
@@ -239,6 +238,7 @@ class Runtime:
                     self.esm_loader.compile(self.esm_loader.eval_url(), source)
                 )
                 return js.Undefined
+            self._define_eval_globals(url)
             try:
                 return self.realm.evaluate_script(source, url=url)
             except js.ThrownError as error:
@@ -249,6 +249,9 @@ class Runtime:
                     raise
             if printing:
                 raise self.esm_loader.cannot_print()
+            # A module has no ``require`` and friends.
+            for name in ("require", "module", "exports", "__filename", "__dirname"):
+                self.realm.global_object.delete(name)
             self.esm_loader.run_eval(module)
             return js.Undefined
         except js.ThrownError as error:

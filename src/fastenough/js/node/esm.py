@@ -221,7 +221,14 @@ class EsmLoader:
         self.runtime.loop.sources[url] = text
         realm = self.runtime.realm
         if format_ == "json":
-            return realm.create_json_module(text, url=url)
+            try:
+                return realm.create_json_module(text, url=url)
+            except js.ThrownError as error:
+                # Node names the file.
+                if url.startswith("file:") and isinstance(error.value, js.Object):
+                    path = url_to_path(url)
+                    error.value.set("message", f"{path}: {error.message}")
+                raise
         return self.compile(url, text)
 
     def compile(self, url: str, source: str) -> js.Module:
