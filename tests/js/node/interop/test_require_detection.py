@@ -21,9 +21,7 @@ def test_like_node(run, tmp_path, case):
     code, out, err = run(case["files"])
     err = err.replace(str(tmp_path.resolve()), "<dir>")
     err = re.sub(r"\(node:\d+\)", "(node:<pid>)", err)
-    # Ours prints an empty namespace without Node's two spaces.
-    expected = case["stdout"].replace("{  }", "{}")
-    assert (code, out, err) == (0, expected, case["stderr"])
+    assert (code, out, err) == (0, case["stdout"], case["stderr"])
 
 
 def test_a_commonjs_file_is_parsed_once(run, monkeypatch):

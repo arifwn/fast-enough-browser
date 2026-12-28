@@ -658,7 +658,9 @@ function formatRaw(ctx, value, recurseTimes, typedArray) {
         }
       }
     } else if (keys.length === 0 && extras === kObject &&
-               (tagName !== 'Map Iterator')) {
+               (tagName !== 'Map Iterator') &&
+               // Node formats a namespace without this shortcut: `{  }`.
+               !(tagName === 'Module' && constructor === null)) {
       return `${braces[0]}}`;
     }
   }
