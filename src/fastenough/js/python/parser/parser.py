@@ -2717,6 +2717,7 @@ def parse_dynamic_function(
     *,
     validate_regexp: ValidateRegExp | None = validate_pattern,
     generator: bool = False,
+    asynchronous: bool = False,
 ) -> tuple[str, nodes.Node]:
     """The source text and the node of ``Function(parameters, body)``
     (``sec-createdynamicfunction``). Each part has to parse by itself, so
@@ -2724,7 +2725,7 @@ def parse_dynamic_function(
     """
     for text, part in ((parameters, "parameters"), (body, "body")):
         parser = Parser(text, validate_regexp=validate_regexp)
-        parser.ctx = parser.function_context(is_async=False, generator=generator)
+        parser.ctx = parser.function_context(is_async=asynchronous, generator=generator)
         parser.scopes.append(Scope(is_var_scope=True))
         if part == "parameters":
             parser.parameter_list("")
@@ -2733,6 +2734,8 @@ def parse_dynamic_function(
             while parser.tok.kind != "eof":
                 parser.statement("list")
     keyword = "function*" if generator else "function"
+    if asynchronous:
+        keyword = f"async {keyword}"
     source = f"{keyword} anonymous({parameters}\n) {{\n{body}\n}}"
     program = parse_script(source, validate_regexp=validate_regexp)
     return source, program.body[0]

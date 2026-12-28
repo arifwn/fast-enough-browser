@@ -9,6 +9,7 @@ from typing import Any
 from fastenough.js.api.values import Null, Undefined
 from fastenough.js.python.interpreter.core import ScriptRecord
 from fastenough.js.python.interpreter.functions import (
+    ESAsyncFunction,
     ESConstructor,
     ESFunction,
     ESGeneratorFunction,
@@ -39,15 +40,32 @@ from ._install import constructor, method
 
 def function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
     """``sec-function-p1-p2-pn-body``."""
-    return _create_dynamic_function(args, new_target, False)
+    return _create_dynamic_function(args, new_target, "normal")
 
 
 def generator_function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
     """``sec-generatorfunction``."""
-    return _create_dynamic_function(args, new_target, True)
+    return _create_dynamic_function(args, new_target, "generator")
 
 
-def _create_dynamic_function(args: list[Any], new_target: Any, generator: bool) -> Any:
+def async_function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
+    """``sec-async-function-constructor-arguments``."""
+    return _create_dynamic_function(args, new_target, "async")
+
+
+#: The constructor, the fallback prototype and the class of each kind.
+_KINDS = {
+    "normal": ("%Function%", "%Function.prototype%", ESConstructor),
+    "generator": (
+        "%GeneratorFunction%",
+        "%GeneratorFunction.prototype%",
+        ESGeneratorFunction,
+    ),
+    "async": ("%AsyncFunction%", "%AsyncFunction.prototype%", ESAsyncFunction),
+}
+
+
+def _create_dynamic_function(args: list[Any], new_target: Any, kind: str) -> Any:
     """``CreateDynamicFunction`` (``sec-createdynamicfunction``)."""
     realm = current_realm()
     texts = []
@@ -58,23 +76,26 @@ def _create_dynamic_function(args: list[Any], new_target: Any, generator: bool) 
     check_string_length(len(parameters) + len(body))
     realm.agent.charge(1 + (len(parameters) + len(body)) // 64)
     try:
-        source, node = parse_dynamic_function(parameters, body, generator=generator)
+        source, node = parse_dynamic_function(
+            parameters,
+            body,
+            generator=kind == "generator",
+            asynchronous=kind == "async",
+        )
     except JSSyntaxError as error:
         raise throw_syntax_error(error.message) from None
-    name = "%GeneratorFunction%" if generator else "%Function%"
+    name, fallback, function_class = _KINDS[kind]
     if new_target is Undefined:
         new_target = realm.intrinsics[name]
-    fallback = "%GeneratorFunction.prototype%" if generator else "%Function.prototype%"
     prototype = yield get_prototype_from_constructor(new_target, fallback)
     cx = SimpleNamespace(realm=realm, script=ScriptRecord(realm, source, ""))
     env = realm.intrinsics["%GlobalEnv%"]
-    kind = ESGeneratorFunction if generator else ESConstructor
-    function = kind(prototype, node, cx, env, None)
+    function = function_class(prototype, node, cx, env, None)
     set_function_length(function, function_info(node).length)
     set_function_name(function, "anonymous")
-    if generator:
+    if kind == "generator":
         make_generator_prototype(function)
-    else:
+    elif kind == "normal":
         make_constructor(function)
     return function
 

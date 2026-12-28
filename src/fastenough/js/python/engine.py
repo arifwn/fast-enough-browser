@@ -138,6 +138,9 @@ class ObjectHandle(api_values.Object):
             raise agent.thrown_exception(
                 self._realm, thrown.value, thrown.frames
             ) from None
+        except NotImplementedError as error:
+            error.from_engine = True  # a host function lets it pass
+            raise
         return to_api(result, self._realm)
 
     def _value(self, value: Any) -> Any:

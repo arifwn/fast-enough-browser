@@ -113,10 +113,8 @@ def test_block_functions(run, source, expected):
 @pytest.mark.parametrize(
     "source",
     [
-        "async function f() {}",
         "async function* f() {}",
         "({async *m() {}})",
-        "async () => 1",
         "import('a')",
     ],
 )
