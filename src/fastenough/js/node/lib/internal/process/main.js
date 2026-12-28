@@ -270,11 +270,44 @@ function decodeUtf8(bytes) {
   return text;
 }
 
-const stdout = outputStream(1);
-const stderr = outputStream(2);
-const stdin = stream(0);
-registry.streams[1] = stdout;
-registry.streams[2] = stderr;
+function createStdioStream(fd) {
+  if (stdio.isTTY(fd)) {
+    const tty = require('tty');
+    const ttyStream = fd === 0 ? new tty.ReadStream(fd) : new tty.WriteStream(fd);
+    defineProperty(ttyStream, 'fd', {
+      value: fd, enumerable: true, writable: true, configurable: true,
+    });
+    return ttyStream;
+  }
+  return fd === 0 ? stream(fd) : outputStream(fd);
+}
+
+let stdoutStream;
+let stderrStream;
+let stdinStream;
+
+function getStdout() {
+  if (stdoutStream === undefined) {
+    stdoutStream = createStdioStream(1);
+    registry.streams[1] = stdoutStream;
+  }
+  return stdoutStream;
+}
+
+function getStderr() {
+  if (stderrStream === undefined) {
+    stderrStream = createStdioStream(2);
+    registry.streams[2] = stderrStream;
+  }
+  return stderrStream;
+}
+
+function getStdin() {
+  if (stdinStream === undefined) {
+    stdinStream = createStdioStream(0);
+  }
+  return stdinStream;
+}
 
 let title = 'node';
 
@@ -289,6 +322,9 @@ defineProperties(self, {
     set: (code) => { exitCode = checkCode(code); },
     enumerable: true, configurable: false,
   },
+  stdout: { get: getStdout, enumerable: true, configurable: true },
+  stderr: { get: getStderr, enumerable: true, configurable: true },
+  stdin: { get: getStdin, enumerable: true, configurable: true },
   [Symbol.toStringTag]: { value: 'process', configurable: true },
 });
 
@@ -314,9 +350,6 @@ const fields = {
   },
   config: { target_defaults: {}, variables: {} },
   noDeprecation: false,
-  stdout,
-  stderr,
-  stdin,
   nextTick,
   exit,
   emitWarning,

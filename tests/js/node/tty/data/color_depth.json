@@ -1,0 +1,845 @@
+[
+  {
+    "env": {},
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "FORCE_COLOR": ""
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "0"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "1"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "2"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "3"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "4"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "true"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "false"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "bogus"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "1",
+      "NO_COLOR": "1",
+      "TERM": "dumb"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "2",
+      "NODE_DISABLE_COLORS": "1"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "FORCE_COLOR": "0",
+      "COLORTERM": "truecolor"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "NO_COLOR": "1",
+      "COLORTERM": "truecolor"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "NO_COLOR": "",
+      "COLORTERM": "truecolor"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "NODE_DISABLE_COLORS": "1",
+      "COLORTERM": "truecolor"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "NODE_DISABLE_COLORS": "",
+      "COLORTERM": "truecolor"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "dumb",
+      "COLORTERM": "truecolor",
+      "TMUX": "/tmp/tmux"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TMUX": "/tmp/tmux-1000/default,1,0"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TMUX": "",
+      "COLORTERM": "yes"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TF_BUILD": "True",
+      "AGENT_NAME": "Hosted Agent"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TF_BUILD": "True"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "CI": "1"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "CI": "1",
+      "TRAVIS": "true"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "CIRCLECI": "true"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "APPVEYOR": "true"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "GITLAB_CI": "true"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "GITHUB_ACTIONS": "true"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "BUILDKITE": "true"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "DRONE": "true"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "GITEA_ACTIONS": "true"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "CI_NAME": "codeship"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "CI": "1",
+      "CI_NAME": "other"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TEAMCITY_VERSION": "9.0.0"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TEAMCITY_VERSION": "9.1.0"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TEAMCITY_VERSION": "10.0.0"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TEAMCITY_VERSION": "8.5.0"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "iTerm.app"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "iTerm.app",
+      "TERM_PROGRAM_VERSION": "2.9.2016"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "iTerm.app",
+      "TERM_PROGRAM_VERSION": "3.4.0"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "HyperTerm"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "MacTerm"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "Apple_Terminal"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM_PROGRAM": "vscode",
+      "COLORTERM": "truecolor"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "COLORTERM": "truecolor"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "COLORTERM": "24bit"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "COLORTERM": "yes"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "COLORTERM": ""
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM": "xterm-kitty"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "xterm-256color"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "xterm-256"
+    },
+    "depth": 8,
+    "has16": true,
+    "has256": true,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "foo-truecolor"
+    },
+    "depth": 24,
+    "has16": true,
+    "has256": true,
+    "has16m": true,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "xterm"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "xterm-color"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "screen"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "screen-256color"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "vt100"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "vt220"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "rxvt"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "rxvt-unicode-256color"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "linux"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "ansi"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "cygwin"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "eterm"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "ETERM"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "cons25"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "console"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "dtterm"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "gnome"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "interix"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM": "jfbterm"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "konsole"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "putty"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "st"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "st-256color"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "alacritty"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM": "wezterm"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM": "foot"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM": "unknown"
+    },
+    "depth": 1,
+    "has16": false,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": false
+  },
+  {
+    "env": {
+      "TERM": "XTERM-256COLOR"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "my-ansi-term"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  },
+  {
+    "env": {
+      "TERM": "my-color-term"
+    },
+    "depth": 4,
+    "has16": true,
+    "has256": false,
+    "has16m": false,
+    "hasDefault": true
+  }
+]
