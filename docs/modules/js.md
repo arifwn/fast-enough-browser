@@ -533,13 +533,14 @@ fastenough/js/
 ## Standalone usage
 
 ```sh
-python -m fastenough.js app.js                                                   # or - for standard input
+python -m fastenough.js                                                   # REPL on a terminal (or -i); stdin script when piped
+python -m fastenough.js app.js                                            # or - for standard input
 python -m fastenough.js -e "console.log([1, 2, 3].map(x => x * 2).join(','))"   # 2,4,6
-python -m fastenough.js -p "2 ** 10"                                             # 1024
-python -m fastenough.js --test262 CHECKOUT [PATHS]                               # tools/js_test262.py
+python -m fastenough.js -p "2 ** 10"                                      # 1024
+python -m fastenough.js --test262 CHECKOUT [PATHS]                        # tools/js_test262.py
 ```
 
-A script has Node's `console`, `process` (with `argv`, `env`, `exit` and the rest), timers and event loop (see "js.node: runtime, console and process"). `-p` prints the value with `util.inspect` after the `nextTick`s and microtasks of the script. An uncaught exception, or a rejection nothing handles, is written to standard error as Node writes it, with status 1. The REPL is still missing (round 4, wave 2), and so is I/O in the loop.
+A script has Node's `console`, `process` (with `argv`, `env`, `exit` and the rest), timers and event loop (see "js.node: runtime, console and process"). `-p` prints the value with `util.inspect` after the `nextTick`s and microtasks of the script. An uncaught exception, or a rejection nothing handles, is written to standard error as Node writes it, with status 1. With no script and no `-e`/`-p`, `python -m fastenough.js` enters the interactive REPL when standard input is a terminal (or `-i`/`--interactive` is given) and runs standard input as a script when piped. I/O in the loop is still missing.
 
 ```python
 from fastenough import js
@@ -649,6 +650,19 @@ Known differences from Node 26.15.0:
 - **`buffer`**: `transcode`, `Blob`, `File`, `resolveObjectURL`, and `isLatin1` are omitted; `SlowBuffer` is exported as a deprecated alias for `Buffer.allocUnsafeSlow` (Node 26 removed it); `btoa`/`atob` fall back to an `Error` subclass with `name = 'InvalidCharacterError'` and `code = 5` if `globalThis.DOMException` is not present.
 - **`fs`**: callback functions, `fs.promises`, `cpSync`, watchers, and streams are omitted (callback/promise APIs belong to the event-loop step); `URL` validation accepts any object with `{ href, protocol }` while `globalThis.URL` is not yet defined; on Linux `Stats.birthtimeMs` falls back to `ctimeMs` because Python's `os.stat` does not expose `st_birthtime`.
 - **`os`**: `os.networkInterfaces()` returns `{}` because the Python standard library cannot enumerate interface addresses portably; `os.cpus()` reads `/proc/cpuinfo` and `/proc/stat` on Linux and falls back to `[machine, speed 0, zero times]` entries of length `os.cpu_count()` on other platforms.
+
+## js.node: the REPL, assert and text encoding
+
+- **`TextEncoder` and `TextDecoder`** (`lib/internal/encoding.js`, `bindings/encoding.py`, registered in `lazyGlobals` in `lib/internal/bootstrap.js` and re-exported by `util.js`): `TextEncoder` (`encoding`, `encode`, `encodeInto` into `Uint8Array`) and `TextDecoder(label, { fatal, ignoreBOM })` (`encoding`, `fatal`, `ignoreBOM`, `decode(input, { stream })` over `ArrayBuffer`, typed arrays and `DataView`), with Node's `ERR_ENCODING_NOT_SUPPORTED`, `ERR_ENCODING_INVALID_ENCODED_DATA`, `ERR_INVALID_ARG_TYPE` and `ERR_INVALID_THIS`. Decoding delegates to `fastenough.utils.encoding` (`get_encoding`, `decode`, `incremental_decoder`) for non-UTF-16 encodings and implements WHATWG UTF-16LE/BE (lone-surrogate handling, streaming surrogate pairs and `fatal` checks) in `bindings/encoding.py`.
+- **`string_decoder`** (`lib/string_decoder.js`): `StringDecoder` in JS over `Buffer` for `utf8`, `utf16le` (`ucs2`), `base64`, `base64url`, `hex`, `latin1` (`binary`) and `ascii`, with `write(buffer)` holding incomplete multi-byte sequences and trailing high surrogates, and `end(buffer?)` flushing them as Node does.
+- **`assert` and `assert/strict`** (`lib/assert.js`, `lib/assert/strict.js`, `lib/internal/assert/assertion_error.js`, `lib/internal/assert/comparisons.js`): `assert` (`ok`), `equal`, `notEqual`, `strictEqual`, `notStrictEqual`, `deepEqual`, `notDeepEqual`, `deepStrictEqual`, `notDeepStrictEqual`, `throws`, `doesNotThrow`, `rejects`, `doesNotReject`, `match`, `doesNotMatch`, `fail`, `ifError`, `assert.strict` and `AssertionError` (`name`, `code: 'ERR_ASSERTION'`, `actual`, `expected`, `operator`, `generatedMessage`), using `util.inspect` and line-based `+ actual - expected` diffs.
+- **The REPL** (`js/node/repl.py`, the `-i`/`--interactive` and no-script branches of `js/node/cli.py`): Node 26.15.0 banner and `> ` / `... ` prompts, incomplete-input detection via `realm.compile_module`, `util.inspect` formatting with ANSI colors on terminals, `_` and `_error` with assignment locking, lazy non-enumerable built-in module globals, persistent `let`/`const` bindings, top-level `await` with declaration hoisting and promise settling on the event loop, dot commands (`.help`, `.exit`, `.break`, `.clear`, `.editor`, `.load`, `.save`), Ctrl+C once/twice and Ctrl+D handling, and `readline` history (`NODE_REPL_HISTORY` / `~/.node_repl_history`) with fallback when `readline` is absent.
+
+Known differences from Node 26.15.0:
+
+- **`TextEncoder` and `TextDecoder`**: legacy multi-byte encodings inherit `fastenough.utils.encoding`'s stdlib codec mappings (`gb18030`, `big5hkscs`, `cp932`, `cp949`, `euc-jp`, `iso2022_jp`), and `ISO-2022-JP` buffers streaming chunks until `stream` is false. `SharedArrayBuffer` does not exist in the engine. `TextDecoder.decode` with a bad input type uses `ERR_INVALID_ARG_TYPE('input', ..., input)` (with `"Received ..."`), where Node prints `"list"` without `"Received ..."`. Requiring `util` triggers the `globalThis.TextEncoder`/`TextDecoder` lazy getters.
+- **`assert`**: `assert.partialDeepStrictEqual`, `assert.Assert` and `CallTracker` are omitted. When `assert.ok(falsy)` fails without a message inside `[eval]`, `node:...` or an unreadable path, it falls back to `assert.ok(<inspect(value)>)` / `assert(<inspect(value)>)` instead of reading the call expression from engine source. `AssertionError` object/array diffs reflect `util.inspect` differences (`FastBuffer` constructor name for `Buffer` instances, stack frames included in `Error` diffs, and `ERR_INVALID_ARG_VALUE` formatting `{}` as `[object Object]`), and `deepStrictEqual` shares `internal/util/equal`'s inability to distinguish a `Proxy` from its target.
+- **The REPL**: `require('repl')` remains `ERR_NOT_SUPPORTED_YET` (`lib/repl.js` is not provided). Blocking `input()` / `readline` cannot run timers while idle at a prompt, so due timers fire when the next line is entered. Top-level `await` hoisting declares `let` before the async body, so a rejected `const x = await ...` leaves `x` declared as `undefined`. Uncaught REPL errors include the top-level `REPLn` stack frame rather than stripping it. There is no tab completion or eager preview evaluation.
 
 ## Current state
 
