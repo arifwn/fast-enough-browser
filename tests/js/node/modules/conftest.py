@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from fastenough.js.node import Runtime
+
 
 def write_tree(root, tree):
     """Write ``{path: text | bytes | {"symlink": target}}`` under ``root``."""
@@ -28,5 +30,40 @@ def make_tree(tmp_path):
         root = os.path.realpath(tmp_path)
         write_tree(root, tree)
         return root
+
+    return make
+
+
+class Program:
+    """A runtime over a tree, with a ``print`` that collects lines."""
+
+    def __init__(self, root):
+        self.root = root
+        self.lines = []
+        self.runtime = Runtime(cwd=root)
+        realm = self.runtime.realm
+        # Arguments as JS strings, joined as the expected outputs were.
+        make = realm.evaluate_script(
+            "(write) => { globalThis.print = (...a) => write(a.join(' ')); }"
+        )
+
+        def write(text):
+            self.lines.extend(text.split("\n"))
+
+        realm.call(make, None, realm.host_function(write, "write", 1))
+
+    def main(self, path="main.js"):
+        self.runtime.run_main(path)
+        self.runtime.run_loop()
+        return self.lines
+
+    def evaluate(self, source):
+        return self.runtime.run_script(source, url="[eval]")
+
+
+@pytest.fixture
+def program(make_tree):
+    def make(tree):
+        return Program(make_tree(tree))
 
     return make

@@ -329,10 +329,13 @@ class Resolver:
         conditions: Sequence[str] = DEFAULT_CONDITIONS,
         paths: Sequence[str] | None = None,
         parent_filename: str | None = None,
+        lookup: Sequence[str] | None = None,
         extensions: Sequence[str] = _EXTENSIONS,
     ) -> Resolution:
         """What ``require(request)`` in a module of ``parent_dir`` loads.
-        ``paths`` is the ``paths`` option of ``require.resolve``, and
+        ``paths`` is the ``paths`` option of ``require.resolve``, ``lookup``
+        the ``node_modules`` directories to search for a bare request
+        (``module.paths``; by default those above ``parent_dir``), and
         ``parent_filename`` the requiring file, for messages.
         """
         if is_builtin(request):
@@ -358,7 +361,8 @@ class Resolver:
                 )
             if found is None:
                 if paths is None:
-                    lookup = node_modules_paths(parent_dir)
+                    if lookup is None:
+                        lookup = node_modules_paths(parent_dir)
                 else:
                     lookup = [d for p in paths for d in node_modules_paths(p)]
                 found = self._load_node_modules(request, lookup, conditions, extensions)

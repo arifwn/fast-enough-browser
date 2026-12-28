@@ -1,0 +1,344 @@
+{
+ "cycle": {
+  "tree": {
+   "main.js": "const a = require('./a'); print('main', a.done, a.fromC);\n",
+   "a.js": "exports.done = false; const b = require('./b'); exports.fromC = b.seen; exports.done = true; print('a end', b.done);",
+   "b.js": "exports.done = false; const c = require('./c'); exports.seen = c.seen; exports.done = true; print('b end', c.done);",
+   "c.js": "const a = require('./a'); exports.seen = `a.done=${a.done} a.fromC=${a.fromC}`; exports.done = true; print('c end', Object.keys(a).join(), module.loaded, require.cache[require.resolve('./a')].loaded);"
+  },
+  "main": "main.js"
+ },
+ "throw_again": {
+  "tree": {
+   "main.js": "for (let i = 0; i < 2; i++) { try { require('./bad'); } catch (e) { print(e.message, Object.keys(require.cache).filter((k) => k.startsWith(__dirname)).length, module.children.length); } }\nprint(globalThis.count);",
+   "bad.js": "globalThis.count = (globalThis.count || 0) + 1; throw new Error('boom ' + globalThis.count);"
+  },
+  "main": "main.js"
+ },
+ "cache_delete": {
+  "tree": {
+   "main.js": "const a = require('./a'); print(a.n, require('./a').n, require('./a') === a); delete require.cache[require.resolve('./a')]; const b = require('./a'); print(b.n, b === a, require.cache[__dirname + '/a.js'].exports === b);",
+   "a.js": "globalThis.n = (globalThis.n || 0) + 1; exports.n = globalThis.n;"
+  },
+  "main": "main.js"
+ },
+ "symlink_package": {
+  "tree": {
+   "main.js": "const p = require('pkg'); print(p.file.replace(__dirname, '<root>'), p.dir.replace(__dirname, '<root>'), p.dep, require.resolve('pkg').replace(__dirname, '<root>'));",
+   "packages/pkg/index.js": "exports.file = __filename; exports.dir = __dirname; exports.dep = require('dep');",
+   "packages/pkg/node_modules/dep/index.js": "module.exports = 'own dep';",
+   "node_modules/pkg": {
+    "symlink": "../packages/pkg"
+   },
+   "node_modules/dep/index.js": "module.exports = 'root dep';"
+  },
+  "main": "main.js"
+ },
+ "exports_forms": {
+  "tree": {
+   "main.js": "const f = require('./fn'); print(f(), f.extra); const o = require('./obj'); print(Object.keys(o).join(), o.self); print(JSON.stringify(require('./rep')), require('./this').t);",
+   "fn.js": "exports.lost = 1; module.exports = function () { return 'called'; }; module.exports.extra = 'x';",
+   "obj.js": "this.a = 1; exports.b = 2; module.exports.c = 3; exports.self = this === module.exports && this === exports;",
+   "rep.js": "module.exports = [1, 2];",
+   "this.js": "exports.t = typeof this;"
+  },
+  "main": "main.js"
+ },
+ "json": {
+  "tree": {
+   "main.js": "const j = require('./data.json'); print(j.a, j === require('./data')); try { require('./broken.json'); } catch (e) { print(e.name, e.message.startsWith(__dirname + '/broken.json: '), require.cache[__dirname + '/broken.json']); }",
+   "data.json": "\ufeff{\"a\": [1, 2]}",
+   "broken.json": "{\"a\": }"
+  },
+  "main": "main.js"
+ },
+ "bom_js": {
+  "tree": {
+   "main.js": "\ufeffprint(require('./a'));",
+   "a.js": "\ufeffmodule.exports = 'bom';"
+  },
+  "main": "main.js"
+ },
+ "hashbang": {
+  "tree": {
+   "main.js": "#!/usr/bin/env node\nprint('ran', require('./lib'));",
+   "lib.js": "#!x\nmodule.exports = 1;"
+  },
+  "main": "main.js"
+ },
+ "module_object": {
+  "tree": {
+   "main.js": "print(require.main === module, module.id, module.filename === __filename, module.loaded, module.parent, Object.keys(module).join()); print(Object.keys(require).join()); const c = require('./child'); print(c, module.children.length, module.paths[0] === __dirname + '/node_modules', module.path === __dirname); print(Object.keys(require.cache).filter((k) => k.startsWith(__dirname)).length, require.cache === require('module')._cache);",
+   "child.js": "module.exports = [require.main === module, require.main.filename === module.parent.filename, module.id === __filename, module.parent.id, module.loaded].join();"
+  },
+  "main": "main.js"
+ },
+ "this_and_args": {
+  "tree": {
+   "main.js": "print(this === exports, arguments.length, typeof __filename, this === globalThis, typeof globalThis.require, typeof globalThis.module);"
+  },
+  "main": "main.js"
+ },
+ "module_builtin": {
+  "tree": {
+   "main.js": "const m = require('module'); print(m === require('node:module'), typeof m, m === module.constructor, m.isBuiltin('fs'), m.isBuiltin('node:fs'), m.isBuiltin('test'), m.isBuiltin('node:test'), m.isBuiltin('./x')); print(m.builtinModules.includes('path'), m.builtinModules.includes('node:sea'), m.builtinModules.includes('sea')); print(m.wrap('X'), m.wrapper.length); print(Object.keys(m._extensions).join()); const r = m.createRequire(__dirname + '/sub/x.js'); print(r('./y'), r.resolve('./y').replace(__dirname, '<root>')); print(m.createRequire(__dirname + '/sub/')('./y')); print(m.createRequire('file://' + __dirname + '/sub/x.js')('./y'));",
+   "sub/y.js": "module.exports = 'y';"
+  },
+  "main": "main.js"
+ },
+ "errors": {
+  "tree": {
+   "main.js": "const strip = (s) => s.split(__dirname).join('<root>');\nconst show = (e) => print(e.name, e.code, strip(e.message), e.requireStack ? strip(e.requireStack.join()) : '-', Object.keys(e).join());\nfor (const request of ['./nope', 'nope', 'pkg/hidden', 'pkg', '#zz', 'node:nope', './a/nest']) {\n  try { require(request); } catch (e) { show(e); }\n}\nfor (const bad of ['', 5, undefined, null]) {\n  try { require(bad); } catch (e) { print(e.name, e.code, e.message); }\n}\ntry { require.resolve(5); } catch (e) { print(e.code); }\ntry { require('module').createRequire('rel'); } catch (e) { print(e.code, e.message); }\n",
+   "a/nest.js": "require('./deeper');",
+   "a/deeper.js": "require('gone');",
+   "package.json": "{\"imports\": {}}",
+   "node_modules/pkg/package.json": "{\"exports\": {\"./x\": \"./x.js\"}}",
+   "node_modules/pkg/hidden.js": ""
+  },
+  "main": "main.js"
+ },
+ "resolve_options": {
+  "tree": {
+   "main.js": "const s = (x) => x.split(__dirname).join('<root>'); print(s(require.resolve('x', { paths: [__dirname + '/other'] }))); print(s(require.resolve('./f', { paths: ['other'] }))); print(s(require.resolve.paths('x')[0]), s(require.resolve.paths('./x').join()), require.resolve.paths('fs'), require.resolve('fs'), require.resolve('node:path'));",
+   "other/node_modules/x/index.js": "",
+   "other/f.js": ""
+  },
+  "main": "main.js"
+ },
+ "hooks": {
+  "tree": {
+   "main.js": "const Module = require('module'); Module._extensions['.txt'] = (m, filename) => { m.exports = 'txt:' + filename.split('/').pop(); }; print(require('./a.txt'), require('./b')); const original = Module._resolveFilename; Module._resolveFilename = function (request, ...rest) { return original.call(this, request === 'alias' ? './c' : request, ...rest); }; print(require('alias')); module.paths.push(__dirname + '/extra'); print(require('deep'));",
+   "a.txt": "",
+   "b.txt": "",
+   "c.js": "module.exports = 'c';",
+   "extra/deep.js": "module.exports = 'deep';"
+  },
+  "main": "main.js"
+ },
+ "imports_and_exports": {
+  "tree": {
+   "main.js": "print(require('#a'), require('#dep'), require('pkg/feature/x'), require('me'), require('me/sub'));",
+   "package.json": "{\"name\": \"me\", \"exports\": {\".\": \"./main-export.js\", \"./sub\": \"./sub.js\"}, \"imports\": {\"#a\": \"./a.js\", \"#dep\": \"pkg\"}}",
+   "a.js": "module.exports = 'a';",
+   "main-export.js": "module.exports = 'self';",
+   "sub.js": "module.exports = 'sub';",
+   "node_modules/pkg/package.json": "{\"exports\": {\".\": {\"import\": \"./m.mjs\", \"require\": \"./c.js\"}, \"./feature/*\": \"./f/*.js\"}}",
+   "node_modules/pkg/c.js": "module.exports = 'cjs pkg';",
+   "node_modules/pkg/f/x.js": "module.exports = 'feature x';"
+  },
+  "main": "main.js"
+ },
+ "main_without_extension": {
+  "tree": {
+   "main/index.js": "print(require.main.filename.endsWith('/main/index.js'), module.id);"
+  },
+  "main": "main"
+ },
+ "chain_200": {
+  "tree": {
+   "n0.js": "module.exports = require('./n1') + 1;",
+   "n1.js": "module.exports = require('./n2') + 1;",
+   "n2.js": "module.exports = require('./n3') + 1;",
+   "n3.js": "module.exports = require('./n4') + 1;",
+   "n4.js": "module.exports = require('./n5') + 1;",
+   "n5.js": "module.exports = require('./n6') + 1;",
+   "n6.js": "module.exports = require('./n7') + 1;",
+   "n7.js": "module.exports = require('./n8') + 1;",
+   "n8.js": "module.exports = require('./n9') + 1;",
+   "n9.js": "module.exports = require('./n10') + 1;",
+   "n10.js": "module.exports = require('./n11') + 1;",
+   "n11.js": "module.exports = require('./n12') + 1;",
+   "n12.js": "module.exports = require('./n13') + 1;",
+   "n13.js": "module.exports = require('./n14') + 1;",
+   "n14.js": "module.exports = require('./n15') + 1;",
+   "n15.js": "module.exports = require('./n16') + 1;",
+   "n16.js": "module.exports = require('./n17') + 1;",
+   "n17.js": "module.exports = require('./n18') + 1;",
+   "n18.js": "module.exports = require('./n19') + 1;",
+   "n19.js": "module.exports = require('./n20') + 1;",
+   "n20.js": "module.exports = require('./n21') + 1;",
+   "n21.js": "module.exports = require('./n22') + 1;",
+   "n22.js": "module.exports = require('./n23') + 1;",
+   "n23.js": "module.exports = require('./n24') + 1;",
+   "n24.js": "module.exports = require('./n25') + 1;",
+   "n25.js": "module.exports = require('./n26') + 1;",
+   "n26.js": "module.exports = require('./n27') + 1;",
+   "n27.js": "module.exports = require('./n28') + 1;",
+   "n28.js": "module.exports = require('./n29') + 1;",
+   "n29.js": "module.exports = require('./n30') + 1;",
+   "n30.js": "module.exports = require('./n31') + 1;",
+   "n31.js": "module.exports = require('./n32') + 1;",
+   "n32.js": "module.exports = require('./n33') + 1;",
+   "n33.js": "module.exports = require('./n34') + 1;",
+   "n34.js": "module.exports = require('./n35') + 1;",
+   "n35.js": "module.exports = require('./n36') + 1;",
+   "n36.js": "module.exports = require('./n37') + 1;",
+   "n37.js": "module.exports = require('./n38') + 1;",
+   "n38.js": "module.exports = require('./n39') + 1;",
+   "n39.js": "module.exports = require('./n40') + 1;",
+   "n40.js": "module.exports = require('./n41') + 1;",
+   "n41.js": "module.exports = require('./n42') + 1;",
+   "n42.js": "module.exports = require('./n43') + 1;",
+   "n43.js": "module.exports = require('./n44') + 1;",
+   "n44.js": "module.exports = require('./n45') + 1;",
+   "n45.js": "module.exports = require('./n46') + 1;",
+   "n46.js": "module.exports = require('./n47') + 1;",
+   "n47.js": "module.exports = require('./n48') + 1;",
+   "n48.js": "module.exports = require('./n49') + 1;",
+   "n49.js": "module.exports = require('./n50') + 1;",
+   "n50.js": "module.exports = require('./n51') + 1;",
+   "n51.js": "module.exports = require('./n52') + 1;",
+   "n52.js": "module.exports = require('./n53') + 1;",
+   "n53.js": "module.exports = require('./n54') + 1;",
+   "n54.js": "module.exports = require('./n55') + 1;",
+   "n55.js": "module.exports = require('./n56') + 1;",
+   "n56.js": "module.exports = require('./n57') + 1;",
+   "n57.js": "module.exports = require('./n58') + 1;",
+   "n58.js": "module.exports = require('./n59') + 1;",
+   "n59.js": "module.exports = require('./n60') + 1;",
+   "n60.js": "module.exports = require('./n61') + 1;",
+   "n61.js": "module.exports = require('./n62') + 1;",
+   "n62.js": "module.exports = require('./n63') + 1;",
+   "n63.js": "module.exports = require('./n64') + 1;",
+   "n64.js": "module.exports = require('./n65') + 1;",
+   "n65.js": "module.exports = require('./n66') + 1;",
+   "n66.js": "module.exports = require('./n67') + 1;",
+   "n67.js": "module.exports = require('./n68') + 1;",
+   "n68.js": "module.exports = require('./n69') + 1;",
+   "n69.js": "module.exports = require('./n70') + 1;",
+   "n70.js": "module.exports = require('./n71') + 1;",
+   "n71.js": "module.exports = require('./n72') + 1;",
+   "n72.js": "module.exports = require('./n73') + 1;",
+   "n73.js": "module.exports = require('./n74') + 1;",
+   "n74.js": "module.exports = require('./n75') + 1;",
+   "n75.js": "module.exports = require('./n76') + 1;",
+   "n76.js": "module.exports = require('./n77') + 1;",
+   "n77.js": "module.exports = require('./n78') + 1;",
+   "n78.js": "module.exports = require('./n79') + 1;",
+   "n79.js": "module.exports = require('./n80') + 1;",
+   "n80.js": "module.exports = require('./n81') + 1;",
+   "n81.js": "module.exports = require('./n82') + 1;",
+   "n82.js": "module.exports = require('./n83') + 1;",
+   "n83.js": "module.exports = require('./n84') + 1;",
+   "n84.js": "module.exports = require('./n85') + 1;",
+   "n85.js": "module.exports = require('./n86') + 1;",
+   "n86.js": "module.exports = require('./n87') + 1;",
+   "n87.js": "module.exports = require('./n88') + 1;",
+   "n88.js": "module.exports = require('./n89') + 1;",
+   "n89.js": "module.exports = require('./n90') + 1;",
+   "n90.js": "module.exports = require('./n91') + 1;",
+   "n91.js": "module.exports = require('./n92') + 1;",
+   "n92.js": "module.exports = require('./n93') + 1;",
+   "n93.js": "module.exports = require('./n94') + 1;",
+   "n94.js": "module.exports = require('./n95') + 1;",
+   "n95.js": "module.exports = require('./n96') + 1;",
+   "n96.js": "module.exports = require('./n97') + 1;",
+   "n97.js": "module.exports = require('./n98') + 1;",
+   "n98.js": "module.exports = require('./n99') + 1;",
+   "n99.js": "module.exports = require('./n100') + 1;",
+   "n100.js": "module.exports = require('./n101') + 1;",
+   "n101.js": "module.exports = require('./n102') + 1;",
+   "n102.js": "module.exports = require('./n103') + 1;",
+   "n103.js": "module.exports = require('./n104') + 1;",
+   "n104.js": "module.exports = require('./n105') + 1;",
+   "n105.js": "module.exports = require('./n106') + 1;",
+   "n106.js": "module.exports = require('./n107') + 1;",
+   "n107.js": "module.exports = require('./n108') + 1;",
+   "n108.js": "module.exports = require('./n109') + 1;",
+   "n109.js": "module.exports = require('./n110') + 1;",
+   "n110.js": "module.exports = require('./n111') + 1;",
+   "n111.js": "module.exports = require('./n112') + 1;",
+   "n112.js": "module.exports = require('./n113') + 1;",
+   "n113.js": "module.exports = require('./n114') + 1;",
+   "n114.js": "module.exports = require('./n115') + 1;",
+   "n115.js": "module.exports = require('./n116') + 1;",
+   "n116.js": "module.exports = require('./n117') + 1;",
+   "n117.js": "module.exports = require('./n118') + 1;",
+   "n118.js": "module.exports = require('./n119') + 1;",
+   "n119.js": "module.exports = require('./n120') + 1;",
+   "n120.js": "module.exports = require('./n121') + 1;",
+   "n121.js": "module.exports = require('./n122') + 1;",
+   "n122.js": "module.exports = require('./n123') + 1;",
+   "n123.js": "module.exports = require('./n124') + 1;",
+   "n124.js": "module.exports = require('./n125') + 1;",
+   "n125.js": "module.exports = require('./n126') + 1;",
+   "n126.js": "module.exports = require('./n127') + 1;",
+   "n127.js": "module.exports = require('./n128') + 1;",
+   "n128.js": "module.exports = require('./n129') + 1;",
+   "n129.js": "module.exports = require('./n130') + 1;",
+   "n130.js": "module.exports = require('./n131') + 1;",
+   "n131.js": "module.exports = require('./n132') + 1;",
+   "n132.js": "module.exports = require('./n133') + 1;",
+   "n133.js": "module.exports = require('./n134') + 1;",
+   "n134.js": "module.exports = require('./n135') + 1;",
+   "n135.js": "module.exports = require('./n136') + 1;",
+   "n136.js": "module.exports = require('./n137') + 1;",
+   "n137.js": "module.exports = require('./n138') + 1;",
+   "n138.js": "module.exports = require('./n139') + 1;",
+   "n139.js": "module.exports = require('./n140') + 1;",
+   "n140.js": "module.exports = require('./n141') + 1;",
+   "n141.js": "module.exports = require('./n142') + 1;",
+   "n142.js": "module.exports = require('./n143') + 1;",
+   "n143.js": "module.exports = require('./n144') + 1;",
+   "n144.js": "module.exports = require('./n145') + 1;",
+   "n145.js": "module.exports = require('./n146') + 1;",
+   "n146.js": "module.exports = require('./n147') + 1;",
+   "n147.js": "module.exports = require('./n148') + 1;",
+   "n148.js": "module.exports = require('./n149') + 1;",
+   "n149.js": "module.exports = require('./n150') + 1;",
+   "n150.js": "module.exports = require('./n151') + 1;",
+   "n151.js": "module.exports = require('./n152') + 1;",
+   "n152.js": "module.exports = require('./n153') + 1;",
+   "n153.js": "module.exports = require('./n154') + 1;",
+   "n154.js": "module.exports = require('./n155') + 1;",
+   "n155.js": "module.exports = require('./n156') + 1;",
+   "n156.js": "module.exports = require('./n157') + 1;",
+   "n157.js": "module.exports = require('./n158') + 1;",
+   "n158.js": "module.exports = require('./n159') + 1;",
+   "n159.js": "module.exports = require('./n160') + 1;",
+   "n160.js": "module.exports = require('./n161') + 1;",
+   "n161.js": "module.exports = require('./n162') + 1;",
+   "n162.js": "module.exports = require('./n163') + 1;",
+   "n163.js": "module.exports = require('./n164') + 1;",
+   "n164.js": "module.exports = require('./n165') + 1;",
+   "n165.js": "module.exports = require('./n166') + 1;",
+   "n166.js": "module.exports = require('./n167') + 1;",
+   "n167.js": "module.exports = require('./n168') + 1;",
+   "n168.js": "module.exports = require('./n169') + 1;",
+   "n169.js": "module.exports = require('./n170') + 1;",
+   "n170.js": "module.exports = require('./n171') + 1;",
+   "n171.js": "module.exports = require('./n172') + 1;",
+   "n172.js": "module.exports = require('./n173') + 1;",
+   "n173.js": "module.exports = require('./n174') + 1;",
+   "n174.js": "module.exports = require('./n175') + 1;",
+   "n175.js": "module.exports = require('./n176') + 1;",
+   "n176.js": "module.exports = require('./n177') + 1;",
+   "n177.js": "module.exports = require('./n178') + 1;",
+   "n178.js": "module.exports = require('./n179') + 1;",
+   "n179.js": "module.exports = require('./n180') + 1;",
+   "n180.js": "module.exports = require('./n181') + 1;",
+   "n181.js": "module.exports = require('./n182') + 1;",
+   "n182.js": "module.exports = require('./n183') + 1;",
+   "n183.js": "module.exports = require('./n184') + 1;",
+   "n184.js": "module.exports = require('./n185') + 1;",
+   "n185.js": "module.exports = require('./n186') + 1;",
+   "n186.js": "module.exports = require('./n187') + 1;",
+   "n187.js": "module.exports = require('./n188') + 1;",
+   "n188.js": "module.exports = require('./n189') + 1;",
+   "n189.js": "module.exports = require('./n190') + 1;",
+   "n190.js": "module.exports = require('./n191') + 1;",
+   "n191.js": "module.exports = require('./n192') + 1;",
+   "n192.js": "module.exports = require('./n193') + 1;",
+   "n193.js": "module.exports = require('./n194') + 1;",
+   "n194.js": "module.exports = require('./n195') + 1;",
+   "n195.js": "module.exports = require('./n196') + 1;",
+   "n196.js": "module.exports = require('./n197') + 1;",
+   "n197.js": "module.exports = require('./n198') + 1;",
+   "n198.js": "module.exports = require('./n199') + 1;",
+   "n199.js": "module.exports = require('./n200') + 1;",
+   "n200.js": "module.exports = 0;",
+   "main.js": "print(require('./n0'));"
+  },
+  "main": "main.js"
+ }
+}

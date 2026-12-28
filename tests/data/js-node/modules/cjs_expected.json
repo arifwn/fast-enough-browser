@@ -1,0 +1,96 @@
+{
+ "cycle": [
+  "c end done false false",
+  "b end true",
+  "a end true",
+  "main true a.done=false a.fromC=undefined"
+ ],
+ "throw_again": [
+  "boom 1 1 0",
+  "boom 2 1 0",
+  "2"
+ ],
+ "cache_delete": [
+  "1 1 true",
+  "2 false true"
+ ],
+ "symlink_package": [
+  "<root>/packages/pkg/index.js <root>/packages/pkg own dep <root>/packages/pkg/index.js"
+ ],
+ "exports_forms": [
+  "called x",
+  "a,b,c,self true",
+  "[1,2] object"
+ ],
+ "json": [
+  "1,2 true",
+  "SyntaxError true "
+ ],
+ "bom_js": [
+  "bom"
+ ],
+ "hashbang": [
+  "ran 1"
+ ],
+ "module_object": [
+  "true . true false  id,path,exports,filename,loaded,children,paths",
+  "resolve,main,extensions,cache",
+  "false,true,true,.,false 1 true true",
+  "2 true"
+ ],
+ "this_and_args": [
+  "true 5 string false undefined undefined"
+ ],
+ "module_builtin": [
+  "true function true true true false true false",
+  "true true false",
+  "(function (exports, require, module, __filename, __dirname) { X",
+  "}); 2",
+  ".js,.json,.node",
+  "y <root>/sub/y.js",
+  "y",
+  "y"
+ ],
+ "errors": [
+  "Error MODULE_NOT_FOUND Cannot find module './nope'",
+  "Require stack:",
+  "- <root>/main.js <root>/main.js code,requireStack",
+  "Error MODULE_NOT_FOUND Cannot find module 'nope'",
+  "Require stack:",
+  "- <root>/main.js <root>/main.js code,requireStack",
+  "Error ERR_PACKAGE_PATH_NOT_EXPORTED Package subpath './hidden' is not defined by \"exports\" in <root>/node_modules/pkg/package.json - code",
+  "Error ERR_PACKAGE_PATH_NOT_EXPORTED No \"exports\" main defined in <root>/node_modules/pkg/package.json - code",
+  "TypeError ERR_PACKAGE_IMPORT_NOT_DEFINED Package import specifier \"#zz\" is not defined in package <root>/package.json imported from <root>/main.js - code",
+  "Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:nope - code",
+  "Error MODULE_NOT_FOUND Cannot find module 'gone'",
+  "Require stack:",
+  "- <root>/a/deeper.js",
+  "- <root>/a/nest.js",
+  "- <root>/main.js <root>/a/deeper.js,<root>/a/nest.js,<root>/main.js code,requireStack",
+  "TypeError ERR_INVALID_ARG_VALUE The argument 'id' must be a non-empty string. Received ''",
+  "TypeError ERR_INVALID_ARG_TYPE The \"id\" argument must be of type string. Received type number (5)",
+  "TypeError ERR_INVALID_ARG_TYPE The \"id\" argument must be of type string. Received undefined",
+  "TypeError ERR_INVALID_ARG_TYPE The \"id\" argument must be of type string. Received null",
+  "ERR_INVALID_ARG_TYPE",
+  "ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received 'rel'"
+ ],
+ "resolve_options": [
+  "<root>/other/node_modules/x/index.js",
+  "<root>/other/f.js",
+  "<root>/node_modules <root>  fs node:path"
+ ],
+ "hooks": [
+  "txt:a.txt txt:b.txt",
+  "c",
+  "deep"
+ ],
+ "imports_and_exports": [
+  "a cjs pkg feature x self sub"
+ ],
+ "main_without_extension": [
+  "true ."
+ ],
+ "chain_200": [
+  "200"
+ ]
+}
