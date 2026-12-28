@@ -8,6 +8,7 @@ equal and hash alike. Objects of one agent are refused by another.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from functools import partial
 from typing import Any
 
 from fastenough import __version__
@@ -358,6 +359,24 @@ def _call_host(realm: Realm, fn: Callable[..., Any], args: list[Any]) -> Any:
     raise JSThrow(value)
 
 
+def _call_job_hook(
+    hook: Callable[..., Any],
+    host_defined: Any,
+    callback: Any,
+    this: Any,
+    args: list[Any],
+) -> Generator[Any, Any, Any]:
+    """``call_job_callback(host_defined, callback, this, *args)`` of the
+    embedder, which must call ``callback`` and give its result.
+    """
+    from .runtime.surrounding import current_realm
+
+    yield from ()
+    realm = current_realm()
+    bound = partial(hook, host_defined, ObjectHandle(callback, realm))
+    return _call_host(realm, bound, [this, *args])
+
+
 class _HostAgent(Agent):
     """An agent as ``js.api.Agent``."""
 
@@ -405,6 +424,41 @@ class _HostAgent(Agent):
         self.enqueue_job(job, self._first_realm)
 
     # Promises (JS round 3, js-promises step): add below, never above.
+
+    def make_job_callback(self, callback: Any) -> Any:
+        hook = self.hooks.make_job_callback
+        if hook is None:
+            return None
+        from .runtime.surrounding import current_realm
+
+        try:
+            return hook(ObjectHandle(callback, current_realm()))
+        except Exception as error:
+            if self.is_stopping(error):
+                raise
+            self.report_error(error)
+            return None
+
+    def call_job_callback(
+        self, host_defined: Any, callback: Any, this: Any, args: list[Any]
+    ) -> Generator[Any, Any, Any]:
+        hook = self.hooks.call_job_callback
+        if hook is None:
+            return super().call_job_callback(host_defined, callback, this, args)
+        return _call_job_hook(hook, host_defined, callback, this, args)
+
+    def track_promise_rejection(self, promise: Any, operation: str) -> None:
+        hook = self.hooks.promise_rejection_tracker
+        if hook is None:
+            return
+        from .runtime.surrounding import current_realm
+
+        try:
+            hook(ObjectHandle(promise, current_realm()), operation)
+        except Exception as error:
+            if self.is_stopping(error):
+                raise
+            self.report_error(error)
 
 
 class PythonEngine:
