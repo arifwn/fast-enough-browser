@@ -1,0 +1,10 @@
+[
+  "./a.mjs", "./a.mjs?q#h", "./%61.mjs", "./nope", "./a", "./sub", "./sub/", "./empty",
+  "./a%2fb", "./u.xyz", ".", "./j.json", "./node_modules/noexp/x", "./node_modules/noexp",
+  "nopkg", "nopkg/x", "@s/x", "@s", "noexp", "noexp/x", "noexp/x.js", "noexp/sub",
+  "dep", "dep/f/x.js", "dep/f/y.js", "dep/closed", "dep/other", "main", "main/lib/m",
+  "main/lib/m.js", "idx", "esm", "@s/p", "@s/p/q", "badcfg",
+  "self/in", "self/out", "#a", "#dep", "#fs", "#p/a", "#gone", "#nope", "#",
+  "node:fs", "fs", "node:nope", "fs/nope", "http://x/y", "https://x", "data:text/plain,1",
+  "data:text/javascript,export default 2", "file:///nonexistent", "//x/y", "foo:bar"
+]

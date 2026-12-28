@@ -578,6 +578,33 @@ Differences from Node:
 - About 1,250 `require` calls can be nested before the `RangeError` (each takes several of the 10,000 JS frames).
 - The loader takes the intrinsics it needs when it is first loaded, which may be after a program changed them, and `requireBuiltin` uses `Map.prototype` methods.
 
+### ES modules
+
+ES modules from files, as Node 26.15.0 runs them: static and dynamic `import` of files, packages (`exports`, `imports`, self-reference, the legacy `main`), built-ins (`default` and a name for each own enumerable key), JSON with `with { type: 'json' }`, CommonJS files (`default` and `'module.exports'` are `module.exports`, the other names are what `cjs_lexer` finds, re-exports followed), `data:` URLs of JavaScript and JSON, `import.meta` (`dirname`, `filename`, `main`, `resolve`, `url`), top-level `await` (an entry module that never settles ends with status 13), and `import()` from CommonJS, `-e` and `-p` code. `process.argv[1]` is the main file's absolute name as written.
+
+Syntax detection: a `.js` file or one with no extension, with no `type` in its `package.json`, or `-e` and standard input code, that does not parse as CommonJS but does as a module, runs as one. A main file in a package (outside `node_modules`) gets Node's `MODULE_TYPELESS_PACKAGE_JSON` warning. A CommonJS file that parses is parsed once: what is compiled to find the format of an imported file is kept for the CommonJS loader (`Runtime.precompiled`). `--input-type=module` and `--input-type=commonjs` set the type of `-e` and standard input.
+
+How it is built:
+
+- `EsmResolver` (end of `js/node/resolve.py`) is `ESM_RESOLVE` and `ESM_FILE_FORMAT` over URLs, with the CommonJS resolver's `package.json` cache and `exports`/`imports` matching, the conditions `node`, `import` and `default`, and Node's codes and messages, "Did you mean to import" included.
+- `js/node/esm.py` (`EsmLoader`, `runtime.esm_loader`) is the module map and the host hooks. The load hook only resolves, reads and compiles; the engine walks and evaluates the graph, so its depth nests no host calls. CommonJS and built-in modules are synthetic modules. Nothing of it loads until a program uses a module.
+- The loop asks `EventLoop.at_end` before the `exit` event, which is how an entry module still waiting gives status 13.
+
+The resolution tests compare with `tests/data/js-node/esm/expected.txt`, written by Node (`make.mjs`).
+
+Differences from Node:
+
+- No loader hooks: `module.register`, `module.registerHooks`, `--import`, `--loader` and `syncBuiltinESMExports` are not there.
+- An import attribute other than `type` is the engine's `SyntaxError`, not `ERR_IMPORT_ATTRIBUTE_UNSUPPORTED`.
+- The default conditions lack Node's `module-sync` and `node-addons`. Native addons, WebAssembly and TypeScript files are refused, `data:` takes only JavaScript and JSON, and `--preserve-symlinks` is not there.
+- A file that failed to parse or read fails again with the same error object; Node makes a new one.
+- The warning for an unsettled top-level `await` names the entry module but no line or caret.
+- Syntax and link errors have our parser's words, and a missing export's caret is under another column. Errors of the loader have no `node:internal` frames.
+- A file with module syntax under `"type": "commonjs"` fails without Node's "Failed to load the ES module" warning. `require()` of a file with no `type` and module syntax is not detected.
+- `--input-type` takes only `module` and `commonjs`, and is ignored for a script file, which Node refuses.
+- `import.meta.resolve` takes one argument.
+- A built-in's named exports are the keys our built-in has when first imported.
+
 ## js.node: runtime, console and process
 
 ### `error.stack`

@@ -191,4 +191,17 @@ E('ERR_INVALID_RETURN_VALUE', (input, name, value) =>
   `${describeReceived(value).slice(' Received'.length)}.`, TypeError);
 E('ERR_AMBIGUOUS_ARGUMENT', 'The "%s" argument is ambiguous. %s', TypeError);
 
+// js-node-esm.
+E('ERR_MODULE_NOT_FOUND', '%s');
+E('ERR_UNSUPPORTED_DIR_IMPORT', '%s');
+E('ERR_UNSUPPORTED_RESOLVE_REQUEST', '%s', TypeError);
+E('ERR_IMPORT_ATTRIBUTE_MISSING', '%s', TypeError);
+E('ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE', '%s', TypeError);
+E('ERR_IMPORT_ATTRIBUTE_UNSUPPORTED', '%s', TypeError);
+E('ERR_UNKNOWN_FILE_EXTENSION', '%s', TypeError);
+E('ERR_UNKNOWN_MODULE_FORMAT', '%s', RangeError);
+E('ERR_UNSUPPORTED_ESM_URL_SCHEME', '%s');
+E('ERR_INVALID_URL', '%s', TypeError);
+E('ERR_EVAL_ESM_CANNOT_PRINT', '%s');
+
 module.exports = { codes, E, describeReceived };

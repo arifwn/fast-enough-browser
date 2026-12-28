@@ -1,0 +1,23 @@
+{
+  "a.mjs": "export const a = 1;",
+  "sub/index.js": "",
+  "empty/x.txt": "",
+  "j.json": "{\"k\": 1}",
+  "u.xyz": "",
+  "package.json": "{\"name\": \"self\", \"exports\": {\"./in\": \"./a.mjs\"}, \"imports\": {\"#a\": \"./a.mjs\", \"#dep\": \"dep\", \"#fs\": \"node:fs\", \"#p/*\": \"./*.mjs\", \"#gone\": \"./gone.mjs\"}}",
+  "node_modules/dep/package.json": "{\"exports\": {\".\": {\"import\": \"./i.mjs\", \"require\": \"./r.js\"}, \"./f/*.js\": \"./lib/*.mjs\", \"./closed\": null}}",
+  "node_modules/dep/i.mjs": "export default 'import';",
+  "node_modules/dep/r.js": "module.exports = 'require';",
+  "node_modules/dep/lib/x.mjs": "export default 'x';",
+  "node_modules/noexp/x.js": "module.exports = 'x';",
+  "node_modules/noexp/sub/index.js": "",
+  "node_modules/main/package.json": "{\"main\": \"lib/m\"}",
+  "node_modules/main/lib/m.js": "module.exports = 'm';",
+  "node_modules/idx/index.js": "module.exports = 'idx';",
+  "node_modules/esm/package.json": "{\"type\": \"module\", \"main\": \"e.js\"}",
+  "node_modules/esm/e.js": "export default 'esm';",
+  "node_modules/@s/p/package.json": "{\"exports\": \"./p.mjs\"}",
+  "node_modules/@s/p/p.mjs": "export default 'p';",
+  "node_modules/badcfg/package.json": "{",
+  "node_modules/badcfg/index.js": ""
+}

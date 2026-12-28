@@ -24,7 +24,7 @@ def test_argv_is_the_main_file(program):
     app = program({"main/index.js": ""})
     app.runtime.argv = ["main", "x"]
     app.main("main")
-    assert app.runtime.argv == [f"{app.root}/main/index.js", "x"]
+    assert app.runtime.argv == [f"{app.root}/main", "x"]  # as written, as Node
 
 
 def test_a_missing_main_file(program):
@@ -83,10 +83,11 @@ def test_es_modules_and_addons_are_refused(program, request_, file):
 
 
 @pytest.mark.parametrize("name", ["main.mjs", "esm/main.js"])
-def test_an_es_module_main_file_is_refused(program, name):
-    app = program({name: "export {}", "esm/package.json": '{"type":"module"}'})
-    with pytest.raises(js.ThrownError, match="not supported yet"):
-        app.main(name)
+def test_an_es_module_main_file_runs(program, name):
+    app = program(
+        {name: "print('esm', typeof module)", "esm/package.json": '{"type":"module"}'}
+    )
+    assert app.main(name) == ["esm undefined"]
 
 
 def test_a_builtin_that_is_not_written(program):

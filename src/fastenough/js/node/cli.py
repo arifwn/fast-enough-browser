@@ -75,7 +75,7 @@ def parse_arguments(argv: Sequence[str]) -> Options:
         if arg == "-" or not arg.startswith("-"):
             break
         name, equals, inline = arg.partition("=")
-        if name in ("-e", "--eval", "-p", "--print", "--engine"):
+        if name in ("-e", "--eval", "-p", "--print", "--engine", "--input-type"):
             if equals:
                 value = inline
             elif index + 1 < len(argv):
@@ -86,6 +86,9 @@ def parse_arguments(argv: Sequence[str]) -> Options:
             options.exec_argv += [name, value] if not equals else [arg]
             if name == "--engine":
                 options.engine = value
+            elif name == "--input-type":
+                if value not in ("module", "commonjs"):
+                    raise UsageError('--input-type must be "module" or "commonjs"')
             else:
                 options.code = value
                 options.print_value = name in ("-p", "--print")

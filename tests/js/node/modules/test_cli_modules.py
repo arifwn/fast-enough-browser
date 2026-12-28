@@ -72,7 +72,5 @@ def test_require_in_eval(tree):
 
 
 def test_an_es_module_main_file(make_tree):
-    root = make_tree({"m.mjs": "export default 1;"})
-    code, _, err = run(root, "m.mjs")
-    assert code == 1
-    assert "not supported yet" in err
+    root = make_tree({"m.mjs": "console.log(typeof require)"})
+    assert run(root, "m.mjs") == (0, "undefined\n", "")

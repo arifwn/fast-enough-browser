@@ -74,6 +74,10 @@ def create(runtime: Runtime) -> js.Object:
         return data.decode("utf-8", "replace").removeprefix("\ufeff")
 
     def compile_module(source: str, filename: str) -> Any:
+        # Compiled already, to find the file's format (js-node-esm).
+        ready = runtime.precompiled.pop((filename, source), None)
+        if ready is not None:
+            return ready
         if source.startswith("#!"):
             source = "//" + source[2:]
         try:
