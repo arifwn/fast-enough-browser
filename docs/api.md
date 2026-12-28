@@ -356,6 +356,7 @@ Running JavaScript ([ADR 0040](adr/0040-javascript-api-and-engines.md), [modules
 | `Engine` | `name`, `version`, `features`, `create_agent(*, limits=None, hooks=None, can_block=False)`. | provisional |
 | `Agent` | `create_realm()`, `enqueue_microtask(callable or js.Object)`, `perform_microtask_checkpoint(progress=None)`, `interrupt()` (any thread; with nothing running it stops the next run), `set_error_reporter()` (default: the `fastenough.js` logger). Not thread-safe otherwise. | provisional |
 | `Realm` | `global_object`, `host_function(fn, name=None, length=0)` (`fn` gets the arguments without `this`), `call(function, this=None, *args, progress=None)`, `evaluate_script(source, *, url=None, progress=None)` (the script's completion value; a syntax error or uncaught exception is a `ThrownError`), and `compile_module` (not implemented yet). | provisional |
+| `Realm` (promises) | `create_promise()` returns `(promise, resolve, reject)`; `resolve(value=None)` and `reject(reason=None)` (also takes a `ThrowError`) settle it without running the microtask queue. `promise_state(promise)` is `"pending"`, `"fulfilled"` or `"rejected"`, `promise_result(promise)` the value or reason (`Undefined` while pending); `TypeError` for a non-promise. | provisional |
 | `Object` | A handle: `get`, `set` (strict: a refused write throws), `has`, `delete`, `keys` (as `Object.keys`), `call(this=None, *args)`, `construct`, `is_callable`. Valid in its agent only; handles of one object are equal. | provisional |
 | `Symbol` | A symbol's handle, with `description`. | provisional |
 | `Undefined`, `Null`, `BigInt` | `undefined` and `null` (both falsy; `None` is accepted as `undefined` going in), and an `int` subclass for BigInts. A Number comes out as `float`; strings cross as `str`, lone surrogates kept. | provisional |
@@ -363,8 +364,8 @@ Running JavaScript ([ADR 0040](adr/0040-javascript-api-and-engines.md), [modules
 | `ThrowError`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, `AggregateError` | Raised by a host function to throw into JS. Any other exception goes to the error reporter and the script sees a plain `Error` without the Python text. | provisional |
 | `Terminated` | The step budget ran out or `interrupt()` was called. A `BaseException`, so `except Exception` does not catch it. | provisional |
 | `Limits` | `steps` (per outermost run), `memory` (accepted, not enforced yet), `call_depth=10_000`, `nested_runs=32`. | provisional |
-| `HostHooks` | ECMA-262's host hooks as optional callables. None is called yet. | provisional |
+| `HostHooks` | ECMA-262's host hooks as optional callables. The reference engine calls `make_job_callback`, `call_job_callback` and `promise_rejection_tracker`. | provisional |
 
-`python -m fastenough.js` runs `-e CODE`, `-p CODE` (print the value), `FILE` or `-` (standard input), with `--engine NAME`, and `--test262 DIR [PATH ...]` runs test262. It installs a minimal `console.log`, `console.error` and `print`, which `js.node` will replace.
+`python -m fastenough.js` runs `-e CODE`, `-p CODE` (print the value), `FILE` or `-` (standard input), with `--engine NAME`, and `--test262 DIR [PATH ...]` runs test262. It installs a minimal `console.log`, `console.error`, `print` and `queueMicrotask`, which `js.node` will replace. Microtasks run after the script; an uncaught throw in one, or an unhandled rejection, exits with status 1.
 
 `progress=` reports `"script"` work (see `fastenough.utils.progress`); raising `ProgressCancelled` from the callback stops the run.

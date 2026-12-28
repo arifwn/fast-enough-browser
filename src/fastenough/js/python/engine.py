@@ -8,7 +8,6 @@ equal and hash alike. Objects of one agent are refused by another.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
-from functools import partial
 from typing import Any
 
 from fastenough import __version__
@@ -320,6 +319,45 @@ class _HostRealm:
 
     # Promises (JS round 3, js-promises step): add below, never above.
 
+    def create_promise(
+        self,
+    ) -> tuple[api_values.Object, Callable[..., None], Callable[..., None]]:
+        from .runtime.promises import new_intrinsic_promise_capability
+
+        realm = self._realm
+        capability = new_intrinsic_promise_capability(realm)
+        resolver = ObjectHandle(capability.resolve, realm)
+        rejecter = ObjectHandle(capability.reject, realm)
+
+        def resolve(value: Any = None) -> None:
+            resolver.call(None, value)
+
+        def reject(reason: Any = None) -> None:
+            if isinstance(reason, errors.ThrowError):
+                reason = to_api(_thrown_value(reason, realm), realm)
+            elif isinstance(reason, errors.ThrownError):
+                reason = reason.value
+            rejecter.call(None, reason)
+
+        return ObjectHandle(capability.promise, realm), resolve, reject
+
+    def _promise(self, handle: api_values.Object) -> Any:
+        from .runtime.promises import is_promise
+
+        if (
+            not isinstance(handle, ObjectHandle)
+            or handle._realm.agent is not self._realm.agent
+            or not is_promise(handle._object)
+        ):
+            raise TypeError("not a promise of this agent")
+        return handle._object
+
+    def promise_state(self, promise: api_values.Object) -> str:
+        return self._promise(promise).state
+
+    def promise_result(self, promise: api_values.Object) -> Any:
+        return to_api(self._promise(promise).result, self._realm)
+
     # Modules (JS round 3, js-modules step): add below, never above.
 
 
@@ -357,24 +395,6 @@ def _call_host(realm: Realm, fn: Callable[..., Any], args: list[Any]) -> Any:
         agent.report_error(error)
         raise throw_error("Error", "Host function failed", realm) from None
     raise JSThrow(value)
-
-
-def _call_job_hook(
-    hook: Callable[..., Any],
-    host_defined: Any,
-    callback: Any,
-    this: Any,
-    args: list[Any],
-) -> Generator[Any, Any, Any]:
-    """``call_job_callback(host_defined, callback, this, *args)`` of the
-    embedder, which must call ``callback`` and give its result.
-    """
-    from .runtime.surrounding import current_realm
-
-    yield from ()
-    realm = current_realm()
-    bound = partial(hook, host_defined, ObjectHandle(callback, realm))
-    return _call_host(realm, bound, [this, *args])
 
 
 class _HostAgent(Agent):
@@ -445,7 +465,24 @@ class _HostAgent(Agent):
         hook = self.hooks.call_job_callback
         if hook is None:
             return super().call_job_callback(host_defined, callback, this, args)
-        return _call_job_hook(hook, host_defined, callback, this, args)
+        return self._call_job_hook(hook, host_defined, callback, this, args)
+
+    def _call_job_hook(
+        self,
+        hook: Callable[..., Any],
+        host_defined: Any,
+        callback: Any,
+        this: Any,
+        args: list[Any],
+    ) -> Generator[Any, Any, Any]:
+        from functools import partial
+
+        from .runtime.surrounding import current_realm
+
+        yield from ()
+        realm = current_realm()
+        bound = partial(hook, host_defined, ObjectHandle(callback, realm))
+        return _call_host(realm, bound, [this, *args])
 
     def track_promise_rejection(self, promise: Any, operation: str) -> None:
         hook = self.hooks.promise_rejection_tracker

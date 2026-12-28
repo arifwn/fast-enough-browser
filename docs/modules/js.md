@@ -57,6 +57,11 @@ array.get("prototype").get("join").call(doubled, ",")  # -> "2,4,6"
 
 agent.enqueue_microtask(lambda: print("later"))
 agent.perform_microtask_checkpoint()
+
+promise, resolve, reject = realm.create_promise()
+resolve("done")
+agent.perform_microtask_checkpoint()
+realm.promise_state(promise), realm.promise_result(promise)  # -> ("fulfilled", "done")
 ```
 
 ```python
@@ -214,6 +219,28 @@ Choices where the specification leaves them open:
 
 Known gaps: `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the reviver's source context, `Array.fromAsync`). On CPython 3.11 to 3.13 case conversion and `normalize` use an older Unicode than the parser's 17.0.0 tables. Single calls into C (case conversion, `sorted`, `str.find`) on huge inputs cannot be stopped while they run.
 
+## Promises and jobs
+
+`Promise` is complete: the constructor, `then`, `catch`, `finally`, `all`, `allSettled`, `any`, `race`, `resolve`, `reject`, `try`, `withResolvers` and `@@species`. The abstract operations are in `js.python.runtime.promises`, the built-ins in `js.python.builtins.promise`.
+
+**The object.** A `PromiseObject` holds its state (`pending`, `fulfilled`, `rejected`), result, the two reaction lists and `[[PromiseIsHandled]]`. `new_intrinsic_promise_capability(realm)` makes a pending `%Promise%` with its resolving functions without running JS or needing a run; no script can tell it from `NewPromiseCapability(%Promise%)`, and module evaluation and `await` use it.
+
+**Jobs.** A reaction or a thenable becomes a job on the agent's queue (`Agent.enqueue_job`), in the realm of the handler or `then` function (the current realm when there is no handler or its realm cannot be read, as with a revoked proxy). Nothing recurses on the Python stack: a chain of 100,000 `then`s is 100,000 jobs, one after another. `Limits.steps` and `interrupt()` stop an endless job loop, and the queue is then emptied. Settling a promise charges one step for each reaction.
+
+**The host's part.** The agent calls `make_job_callback` when a handler or `then` function is registered and `call_job_callback` when its job runs (the spec's defaults without the hooks), and `track_promise_rejection` with `"reject"` (rejected with no handler) and `"handle"` (the first handler added later). An embedder's hooks in `js.api.HostHooks` are:
+
+- `make_job_callback(callback)` returns any host-defined value.
+- `call_job_callback(host_defined, callback, this, *args)` must call `callback` and return its result; a `ThrownError` passing through throws the same value into JS. It runs as a nested run.
+- `promise_rejection_tracker(promise, operation)`, an exception of which goes to the error reporter.
+
+**Host API** (on `Realm`): `create_promise()` returns a promise, `resolve(value)` and `reject(reason)`. `reject` also takes a `ThrowError` such as `js.TypeError("...")`. `promise_state(promise)` is `"pending"`, `"fulfilled"` or `"rejected"`, and `promise_result(promise)` the value or reason; neither marks a rejection handled. None of them runs the queue: the embedder calls `agent.perform_microtask_checkpoint()`.
+
+**The command line** (`python -m fastenough.js`) runs a checkpoint after the script, unless the script threw. `-p` prints after it, as Node does, and shows promises as `Promise { 1 }`. It adds `queueMicrotask`. As Node, it stops at the first uncaught throw of a microtask, and after the checkpoint reports the first rejection that nothing handles (both exit 1). For an error it prints `Name: message` and its own enumerable properties; for another value, Node's `UnhandledPromiseRejection: ...` message and `code`. Unlike Node there is no source excerpt, stack or `Node.js v...` line: a rejection carries no throw frames.
+
+**Not there.** Async functions and `await` (wave 2). A job does not restore the active script or module (`HostEnqueuePromiseJob`), which only `import()` can see. `Promise.try` returns a promise that its callback returns, as the current specification and test262 do; Node v26.15.0 still wraps it.
+
+**Tests.** `tests/js/python/builtins/test_promise.py` holds reaction orders that Node v26.15.0 printed. test262 `built-ins/Promise` (commit `3bdf15a6`, scenarios): 1,288 pass, 0 fail, 0 unsupported, 178 skipped (the `await-dictionary` proposal).
+
 ## Security rules
 
 From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox, for every engine:
@@ -350,7 +377,9 @@ python -m fastenough.js -p "2 ** 10"                                            
 python -m fastenough.js --test262 CHECKOUT [PATHS]                               # tools/js_test262.py
 ```
 
-Today `console.log`, `console.error` and `print` are minimal stand-ins, and a script gets no arguments; `js.node` brings Node's `console`, `process.argv` and the REPL (roadmap step 5).
+Microtasks run after the script, and an uncaught throw in one or a rejection nothing handles exits with status 1 (see "Promises and jobs").
+
+Today `console.log`, `console.error`, `print` and `queueMicrotask` are minimal stand-ins, and a script gets no arguments; `js.node` brings Node's `console`, `process.argv` and the REPL (roadmap step 5).
 
 ```python
 from fastenough import js

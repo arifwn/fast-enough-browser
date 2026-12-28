@@ -95,3 +95,128 @@ def test_test262_goes_to_the_runner(tmp_path):
     code, out, err = run("--test262", str(tmp_path))
     assert (code, err) == (0, "")
     assert out.startswith("0 files")
+
+
+REJECTION = (
+    "UnhandledPromiseRejection: This error originated either by throwing inside "
+    "of an async function without a catch block, or by rejecting a promise which "
+    "was not handled with .catch(). The promise rejected with the reason "
+    "\"{}\". {{\n  code: 'ERR_UNHANDLED_REJECTION'\n}}\n"
+)
+
+
+def test_microtasks_run_after_the_script():
+    code = "Promise.resolve().then(() => print(2)); queueMicrotask(() => print(3));"
+    assert run("-e", code + "print(1)") == (0, "1\n2\n3\n", "")
+
+
+def test_p_prints_after_the_microtasks():
+    code = "Promise.resolve().then(() => console.log('a')); 1"
+    assert run("-p", code) == (0, "a\n1\n", "")
+
+
+@pytest.mark.parametrize(
+    ("expression", "printed"),
+    [
+        ("Promise.resolve().then(() => 5)", "Promise { 5 }"),
+        ("new Promise(() => {})", "Promise { <pending> }"),
+        ("[Promise.resolve('a')]", "[ Promise { 'a' } ]"),
+    ],
+)
+def test_p_of_a_promise(expression, printed):
+    assert run("-p", expression) == (0, printed + "\n", "")
+
+
+@pytest.mark.parametrize(
+    ("reason", "named"),
+    [
+        ("3", "3"),
+        ("'str'", "str"),
+        ("-0", "0"),
+        ("5n", "5"),
+        ("undefined", "undefined"),
+        ("Symbol('s')", "Symbol(s)"),
+        ("({a: 1})", "#<Object>"),
+        ("[1, 2]", "[object Array]"),
+        ("new (class Foo {})", "#<Foo>"),
+        ("Object.create(null)", "[object Object]"),
+        ("({ toString() { return 'T' } })", "[object Object]"),
+        ("function f() {}", "function f() {}"),
+    ],
+)
+def test_an_unhandled_rejection_of_a_value(reason, named):
+    result = run("-e", f"Promise.reject({reason})")
+    assert result == (1, "", REJECTION.format(named))
+
+
+@pytest.mark.parametrize(
+    ("error", "printed"),
+    [
+        ("new TypeError('t')", "TypeError: t"),
+        ("new Error('')", "Error"),
+        (
+            "Object.assign(new Error('x'), {foo: 1, bar: 's'})",
+            "Error: x {\n  foo: 1,\n  bar: 's'\n}",
+        ),
+    ],
+)
+def test_an_unhandled_rejection_of_an_error(error, printed):
+    assert run("-e", f"Promise.reject({error})") == (1, "", printed + "\n")
+
+
+def test_only_the_first_unhandled_rejection_is_reported():
+    assert run("-e", "Promise.reject(1); Promise.reject(2)") == (
+        1,
+        "",
+        REJECTION.format("1"),
+    )
+
+
+def test_a_rejection_handled_in_a_later_microtask_is_quiet():
+    code = "var p = Promise.reject(1); queueMicrotask(() => p.catch(() => print('c')))"
+    assert run("-e", code) == (0, "c\n", "")
+
+
+def test_a_throwing_microtask_stops_the_queue():
+    code = "queueMicrotask(() => { throw new Error('m') }); queueMicrotask(print)"
+    status, out, err = run("-e", code)
+    assert (status, out) == (1, "")
+    assert err.startswith("Uncaught Error: m\n")
+
+
+def test_an_uncaught_script_error_runs_no_microtasks():
+    code = "Promise.resolve().then(() => print('no')); null.x"
+    status, out, err = run("-e", code)
+    assert (status, out) == (1, "")
+    assert "TypeError" in err
+
+
+def test_queue_microtask_needs_a_function():
+    status, out, err = run("-e", "queueMicrotask(3)")
+    assert (status, out) == (1, "")
+    assert err.startswith('Uncaught TypeError: The "callback" argument')
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "var no; var p = new Promise((_, r) => { no = r; }); no(p);"
+            " p.catch(() => {}); p"
+        ),
+        "var e = new Error(); e.message = e; e",
+        "var e = new Error(); e.name = e; e",
+    ],
+)
+def test_printing_a_value_that_holds_itself(code):
+    status, out, err = run("-p", code)
+    assert (status, err) == (0, "")
+    assert out
+
+
+def test_reporting_an_error_that_holds_itself():
+    status, out, err = run(
+        "-e", "var e = new Error(); e.message = e; Promise.reject(e)"
+    )
+    assert (status, out) == (1, "")
+    assert "Traceback" not in err

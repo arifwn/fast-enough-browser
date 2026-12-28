@@ -1,7 +1,11 @@
 """The host hooks of ECMA-262 (ADR 0040, "Host hooks").
 
-Data only for now: an engine calls the hooks it implements, and the reference
-engine does not call any yet. ``None`` means the specification's default.
+An engine calls the hooks it implements; the reference engine calls
+``make_job_callback(callback)`` (returning any host-defined value),
+``call_job_callback(host_defined, callback, this, *args)`` (which must call
+``callback`` and return its result) and
+``promise_rejection_tracker(promise, operation)`` (``"reject"`` or
+``"handle"``). ``None`` means the specification's default.
 """
 
 from __future__ import annotations

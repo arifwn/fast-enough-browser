@@ -62,6 +62,33 @@ class Realm(Protocol):
 
     # Promises (JS round 3, js-promises step): add below, never above.
 
+    def create_promise(
+        self,
+    ) -> tuple[Object, Callable[..., None], Callable[..., None]]:
+        """A new pending ``%Promise%`` and ``resolve(value=None)`` and
+        ``reject(reason=None)`` to settle it from Python.
+
+        Either may be called at any time, only the first call of the two
+        counts, and neither runs the microtask queue. ``resolve`` may run JS
+        (it reads ``value.then``) and follows a thenable. ``reject`` also
+        takes a ``js.ThrowError``, such as ``js.TypeError("...")``, and
+        rejects with the error it stands for.
+        """
+        ...
+
+    def promise_state(self, promise: Object) -> str:
+        """``"pending"``, ``"fulfilled"`` or ``"rejected"``; ``TypeError`` if
+        ``promise`` is not a promise of this agent. Reading it does not count
+        as handling a rejection.
+        """
+        ...
+
+    def promise_result(self, promise: Object) -> Any:
+        """The value or reason of a settled promise, ``Undefined`` while it
+        is pending; ``TypeError`` as for :meth:`promise_state`.
+        """
+        ...
+
     # Modules (JS round 3, js-modules step): add below, never above.
 
 
