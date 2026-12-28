@@ -57,6 +57,7 @@ __all__ = [
     "evaluate_module",
     "get_imported_module",
     "get_module_namespace",
+    "is_graph_async",
     "link",
     "load_requested_modules",
 ]
@@ -732,6 +733,26 @@ def _link_other(module: ModuleRecord) -> None:
     """``Link`` of a Synthetic Module Record: its environment exists."""
     if module.status == "unlinked":
         module.status = "linked"
+
+
+def is_graph_async(module: ModuleRecord) -> bool:
+    """V8's ``Module::IsGraphAsync``: whether ``[[HasTLA]]`` is true of a
+    linked module or of any module in the graph it requests. It only reads.
+    """
+    seen = {module}
+    pending = [module]
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, CyclicModuleRecord):
+            continue
+        if current.has_tla:
+            return True
+        for request in current.requested_modules:
+            required = current.loaded_modules[request]
+            if required not in seen:
+                seen.add(required)
+                pending.append(required)
+    return False
 
 
 # Evaluation

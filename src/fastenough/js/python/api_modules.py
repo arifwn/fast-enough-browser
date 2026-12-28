@@ -25,6 +25,7 @@ from .runtime.modules import (
     SyntheticModuleRecord,
     evaluate_module,
     get_module_namespace,
+    is_graph_async,
     link,
     load_requested_modules,
 )
@@ -288,6 +289,12 @@ class _Module:
             record.set_export(to_code_units(name), to_engine(value, record.realm.agent))
         except KeyError:
             raise KeyError(name) from None
+
+    def is_graph_async(self) -> bool:
+        record = self._record
+        if record.status in ("new", "unlinked", "linking"):
+            raise ValueError("the module is not linked")
+        return is_graph_async(record)
 
 
 def compile_module(realm: Any, source: str, url: str | None) -> _Module:
