@@ -366,3 +366,41 @@ def test_without_room_on_the_stack_it_stays_suspended(make_run):
     run("it.next().then(r => log.push(r.value))")
     run.agent.perform_microtask_checkpoint()
     assert run("[...log].sort().join()") == "1,RangeError"
+
+
+def test_without_room_after_an_await_it_ends(make_run):
+    # script, a, b and the host function fill the call depth.
+    run = make_run(call_depth=4)
+    run.realm.global_object.set(
+        "checkpoint",
+        run.realm.host_function(run.agent.perform_microtask_checkpoint),
+    )
+    run("var log = []; var it = (async function* () { await 0; log.push('body') })()")
+    run("var p = it.next(); function a() { b() } function b() { checkpoint() } a()")
+    run("p.then(null, e => log.push(e.name))")
+    run("it.next().then(r => log.push(r.done))")
+    run.agent.perform_microtask_checkpoint()
+    assert run("[...log].sort().join()") == "RangeError,true"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "var it = (async function* () { for (;;) {} })(); it.next()",
+        (
+            "var p = Promise.resolve(); Object.defineProperty(p, 'constructor', "
+            "{ get() { for (;;) {} } }); var it = (async function* () {})(); "
+            "it.next(); it.return(p)"
+        ),
+    ],
+    ids=["in the body", "while draining"],
+)
+def test_terminated_requests_never_settle(make_run, source):
+    run = make_run(steps=20_000)
+    run("var log = [];")
+    with pytest.raises(js.Terminated):
+        run(source)
+    run("it.next().then(r => log.push(r.done))")
+    run("it.return(1).then(r => log.push(r.value))")
+    run.agent.perform_microtask_checkpoint()
+    assert run("log.join()") == "true,1"

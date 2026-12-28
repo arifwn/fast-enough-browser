@@ -2,7 +2,9 @@
 
 ``s = s + o.x * i`` and a few other loop shapes, each 200,000 iterations
 through ``realm.evaluate_script``, in microseconds per iteration. The generator
-line is a ``for-of`` over that many yielded values.
+line is a ``for-of`` over that many yielded values. The ``await`` line is an
+async function awaiting a resolved value that many times (at most 100,000),
+with the microtasks run.
 """
 
 from __future__ import annotations
@@ -33,13 +35,19 @@ LOOPS = {
     ),
 }
 
+AWAIT = (
+    "var p = Promise.resolve(1); (async function () {"
+    " var s = 0; for (var i = 0; i < N; i++) s += await p })()"
+)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=200_000)
     parser.add_argument("--runs", type=int, default=3)
     options = parser.parse_args()
-    realm = js.get_engine().create_agent().create_realm()
+    agent = js.get_engine().create_agent()
+    realm = agent.create_realm()
     for name, source in LOOPS.items():
         source = source.replace("N", str(options.iterations))
         best = float("inf")
@@ -48,6 +56,15 @@ def main() -> None:
             realm.evaluate_script(source)
             best = min(best, time.perf_counter() - start)
         print(f"{name}: {best / options.iterations * 1e6:.2f} us/iteration")
+    count = min(options.iterations, 100_000)
+    source = AWAIT.replace("N", str(count))
+    best = float("inf")
+    for _ in range(options.runs):
+        start = time.perf_counter()
+        realm.evaluate_script(source)
+        agent.perform_microtask_checkpoint()
+        best = min(best, time.perf_counter() - start)
+    print(f"await, per await: {best / count * 1e6:.2f} us/iteration")
 
 
 if __name__ == "__main__":

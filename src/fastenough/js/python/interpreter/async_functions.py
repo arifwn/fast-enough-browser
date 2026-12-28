@@ -68,8 +68,8 @@ def await_value(value: Any) -> Generator[Any, Any, Any]:
     or ``JSThrow`` of the rejection reason. It must be called from inside a
     slice that :func:`async_block_start` started (or an async generator's).
     """
-    # The promise is in no local: this frame must not keep alive what alone
-    # keeps the slice alive.
+    # The promise gets no local of its own here. ``value`` is often the same
+    # promise: that cycle is left to Python's cycle collector.
     return (
         yield Await(
             (yield promise_resolve(current_realm().intrinsics["%Promise%"], value))

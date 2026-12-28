@@ -102,6 +102,13 @@ class AsyncGeneratorObject(JSObject):
         self.state = COMPLETED
         self.context = self.frames = None
 
+    def abandon(self) -> None:
+        """What a terminated run leaves: a completed generator whose waiting
+        requests never settle.
+        """
+        self.complete()
+        self.queue.clear()
+
 
 def _complete_step(
     generator: AsyncGeneratorObject, value: Any, error: Any, done: bool
@@ -124,23 +131,32 @@ def _drain_queue(generator: AsyncGeneratorObject) -> Any:
     ``AsyncGeneratorAwaitReturn``, as one loop.
     """
     queue = generator.queue
-    while queue:
-        request = queue[0]
-        error = request.error
-        if type(error) is not GeneratorReturn:
-            yield _complete_step(generator, Undefined, error, True)
-            continue
-        realm = current_realm()
-        failed = None
-        try:
-            promise = yield promise_resolve(realm.intrinsics["%Promise%"], error.value)
-        except JSThrow as thrown:
-            failed = thrown
-        if failed is None:
-            await_reactions(promise, realm, partial(_return_settled, generator))
-            return
-        yield _complete_step(generator, None, failed, True)
-    generator.state = COMPLETED
+    settled = False
+    try:
+        while queue:
+            request = queue[0]
+            error = request.error
+            if type(error) is not GeneratorReturn:
+                yield _complete_step(generator, Undefined, error, True)
+                continue
+            realm = current_realm()
+            failed = None
+            try:
+                promise = yield promise_resolve(
+                    realm.intrinsics["%Promise%"], error.value
+                )
+            except JSThrow as thrown:
+                failed = thrown
+            if failed is None:
+                await_reactions(promise, realm, partial(_return_settled, generator))
+                break
+            yield _complete_step(generator, None, failed, True)
+        else:
+            generator.state = COMPLETED
+        settled = True
+    finally:  # bookkeeping, never inside a suspended slice: on termination
+        if not settled:
+            generator.abandon()
 
 
 def _return_settled(
@@ -208,7 +224,7 @@ def _resume(
         settled = True
     finally:  # bookkeeping: a terminated generator is finished
         if not settled:
-            generator.complete()
+            generator.abandon()
 
 
 def async_generator_request(this: Any, value: Any, error: Exception | None) -> Any:
