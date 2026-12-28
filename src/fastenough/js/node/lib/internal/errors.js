@@ -113,5 +113,11 @@ E('ERR_BUFFER_OUT_OF_BOUNDS', (name) => {
 }, RangeError);
 E('ERR_UNKNOWN_ENCODING', 'Unknown encoding: %s', TypeError);
 E('ERR_INVALID_BUFFER_SIZE', 'Buffer size must be a multiple of %s', RangeError);
+E('ERR_INVALID_URL_SCHEME', 'The URL must be of scheme %s', TypeError);
+E('ERR_INVALID_FILE_URL_HOST', 'File URL host must be "localhost" or empty on %s', TypeError);
+E('ERR_INVALID_FILE_URL_PATH', 'File URL path %s', TypeError);
+E('ERR_FS_EISDIR', (syscall, path) =>
+  `Path is a directory: ${syscall} returned EISDIR (is a directory) ${path}`
+);
 
 module.exports = { codes, E, describeReceived };
