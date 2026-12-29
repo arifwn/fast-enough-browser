@@ -1,10 +1,29 @@
 // Shared symbols and stream predicates (`internal/streams/utils`).
 'use strict';
 
-const { Symbol } = globalThis;
+const { Error, Object, Symbol } = globalThis;
+const { defineProperty: ObjectDefineProperty } = Object;
 const SymbolIterator = Symbol.iterator;
 const SymbolAsyncIterator = Symbol.asyncIterator;
 const SymbolFor = Symbol.for;
+
+class AbortError extends Error {
+  constructor(message = 'The operation was aborted', options = undefined) {
+    super(message, options);
+    ObjectDefineProperty(this, 'code', {
+      value: 'ABORT_ERR',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    ObjectDefineProperty(this, 'name', {
+      value: 'AbortError',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+}
 
 const kIsDestroyed = SymbolFor('nodejs.stream.destroyed');
 const kIsErrored = SymbolFor('nodejs.stream.errored');
@@ -235,10 +254,13 @@ function willEmitClose(stream) {
 function isErrored(stream) {
   if (!stream) return false;
   if (stream[kIsErrored] != null) return Boolean(stream[kIsErrored]);
-  if (stream.errored != null) return Boolean(stream.errored);
-  if (stream._readableState?.errored != null) return true;
-  if (stream._writableState?.errored != null) return true;
-  return false;
+  if (stream._readableState || stream._writableState) {
+    return Boolean(
+      stream._readableState?.errorEmitted ||
+      stream._writableState?.errorEmitted
+    );
+  }
+  return Boolean(stream.errored);
 }
 
 function isDisturbed(stream) {
@@ -251,6 +273,7 @@ function isDisturbed(stream) {
 }
 
 module.exports = {
+  AbortError,
   kIsClosedPromise,
   kIsDestroyed,
   kIsDisturbed,

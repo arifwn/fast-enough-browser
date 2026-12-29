@@ -512,6 +512,8 @@ function maybeReadMore_(stream, state) {
   while (
     !state.reading &&
     !state.ended &&
+    !state.destroyed &&
+    !state.errored &&
     (state.length < state.highWaterMark ||
       (state.flowing && state.length === 0))
   ) {
@@ -1240,6 +1242,11 @@ function endReadableNT(state, stream) {
     }
   }
 }
+
+Readable.prototype.compose = function (stream, options) {
+  const compose = require('internal/streams/compose');
+  return compose(this, stream);
+};
 
 Readable._fromList = fromList;
 Readable.from = function (iterable, opts) {

@@ -15,9 +15,6 @@ function getDefaultHighWaterMark(objectMode) {
 }
 
 function setDefaultHighWaterMark(objectMode, value) {
-  if (typeof objectMode !== 'boolean') {
-    throw new codes.ERR_INVALID_ARG_TYPE('objectMode', 'boolean', objectMode);
-  }
   if (typeof value !== 'number') {
     throw new codes.ERR_INVALID_ARG_TYPE('value', 'number', value);
   }
