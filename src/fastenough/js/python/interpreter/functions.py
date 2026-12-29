@@ -142,6 +142,16 @@ class ESFunction(FunctionObject):
                     result = yield result
                 return result
             for statement in node.body.body:
+                if type(statement) is nodes.ReturnStatement:
+                    # ``return`` here needs no completion record, nor a
+                    # generator to wrap a call in one.
+                    argument = statement.argument
+                    if argument is None:
+                        return Undefined
+                    result = evaluate(argument, cx)
+                    if type(result) is GeneratorType:
+                        result = yield result
+                    return result
                 result = EVAL[type(statement)](statement, cx)
                 if type(result) is GeneratorType:
                     result = yield result
@@ -382,7 +392,8 @@ def _instantiate_simple(
         else:
             obj = create_mapped_arguments_object(function, info.param_names, args, env)
             bindings["arguments"] = Binding(obj)
-    _instantiate_body(function, cx, env, info)
+    if info.scope.declares:
+        _instantiate_body(function, cx, env, info)
 
 
 def _instantiate(
@@ -448,11 +459,16 @@ def _instantiate_body(function: ESFunction, cx: Any, env: Any, info: Any) -> Non
                 var_env.bindings[name] = Binding(Undefined)
         cx.annex_b = enabled
     lex_env = var_env
-    if not function.strict:
-        lex_env = DeclarativeEnvironment(var_env)
+    lexical = scope.lexical_bindings
+    if lexical:
+        # A sloppy function keeps them apart from its ``var``s, for a direct
+        # eval to find the conflicts; with none, no script can tell.
+        if not function.strict:
+            lex_env = DeclarativeEnvironment(var_env)
+        declared = lex_env.bindings
+        for name, constant in lexical:
+            declared[name] = Binding(None, False, True) if constant else Binding(None)
     cx.lexical_environment = lex_env
-    for declaration in scope.lexical:
-        declare_lexical(lex_env, declaration)
     for declaration in scope.functions:
         var_env.bindings[declaration.id.name].value = instantiate_function(
             declaration, cx, lex_env

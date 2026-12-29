@@ -26,8 +26,10 @@ __all__ = [
     "ImmutablePrototypeObject",
     "JSObject",
     "array_index",
+    "get_now",
     "ordinary_object_create",
     "ordinary_own_property_keys",
+    "set_now",
 ]
 
 Internal = Generator[Any, Any, Any]
@@ -56,6 +58,17 @@ class JSObject:
     builtin_tag = "Object"
     call: Any = None
     construct: Any = None
+    #: Which internal methods are the ordinary ones, so that :func:`get_now`
+    #: and :func:`set_now` may stand in for them; see ``_classify``.
+    plain_get: bool
+    plain_chain: bool
+    plain_set: bool
+    #: Set on ``ArrayObject``, whose own properties :func:`set_now` knows.
+    array_length = False
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _classify(cls)
 
     def __init__(self, prototype: Any = Null) -> None:
         self.prototype = prototype
@@ -172,6 +185,8 @@ class JSObject:
 
     def set(self, key: Any, value: Any, receiver: Any) -> Internal:
         """``[[Set]]`` (``OrdinarySet`` and ``OrdinarySetWithOwnDescriptor``)."""
+        if receiver is self and set_now(self, key, value):
+            return True
         own = yield self.get_own_property(key)
         if own is None:
             parent = yield self.get_prototype_of()
@@ -208,6 +223,88 @@ class JSObject:
         """``[[OwnPropertyKeys]]``."""
         yield from ()
         return ordinary_own_property_keys(self)
+
+
+def _classify(cls: type[JSObject]) -> None:
+    cls.plain_get = (
+        cls.get is JSObject.get
+        and cls.get_own_property is JSObject.get_own_property
+        and cls.get_prototype_of is JSObject.get_prototype_of
+    )
+    #: As a link of the prototype chain of a ``[[Set]]``.
+    cls.plain_chain = (
+        cls.set is JSObject.set
+        and cls.get_own_property is JSObject.get_own_property
+        and cls.get_prototype_of is JSObject.get_prototype_of
+    )
+    #: As the receiver too.
+    cls.plain_set = (
+        cls.plain_chain and cls.define_own_property is JSObject.define_own_property
+    )
+
+
+_classify(JSObject)
+
+
+def get_now(obj: Any, key: Any) -> Any:
+    """``obj.[[Get]](key, obj)`` where it can run no JS: the value, or ``None``
+    when only :meth:`JSObject.get` can tell (a getter, or an exotic object on
+    the way). ``key`` is a property key.
+    """
+    while obj.plain_get:
+        prop = obj.properties.get(key)
+        if prop is not None:
+            value = prop.value
+            if value is None and prop.get is Undefined:
+                return Undefined
+            return value
+        obj = obj.prototype
+        if obj is Null:
+            return Undefined
+    return None
+
+
+def set_now(obj: JSObject, key: Any, value: Any) -> bool:
+    """``obj.[[Set]](key, value, obj)`` where that only writes a data property
+    of ``obj``: a writable one it has, or a new one with no setter, read-only
+    property or exotic object on its prototype chain. ``False``, having done
+    nothing, for every other case, which :meth:`JSObject.set` decides.
+
+    The property record is changed in place: no other object shares it, and
+    ``get_own_property`` gives out copies.
+    """
+    if not obj.plain_set:
+        return False
+    array = obj.array_length
+    properties = obj.properties
+    prop = properties.get(key)
+    if prop is not None:
+        # ``writable`` is ``None`` on an accessor. An array's ``length`` cuts
+        # the array.
+        if prop.writable and not (array and key == "length"):
+            prop.value = value
+            return True
+        return False
+    parent = obj.prototype
+    while parent is not Null:
+        if not parent.plain_chain:
+            return False
+        inherited = parent.properties.get(key)
+        if inherited is not None:
+            if not inherited.writable:
+                return False
+            break
+        parent = parent.prototype
+    if not obj.extensible:
+        return False
+    if array and (index := array_index(key)) is not None:
+        length = properties["length"]
+        if index >= length.value:
+            if not length.writable:
+                return False
+            length.value = float(index + 1)
+    properties[key] = PropertyDescriptor(value, True, True, True)
+    return True
 
 
 def ordinary_own_property_keys(obj: JSObject) -> list[Any]:

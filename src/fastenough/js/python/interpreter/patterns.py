@@ -176,7 +176,30 @@ def bind_parameters(params: list[Any], args: list[Any], cx: Any, env: Any) -> An
     """
     count = len(args)
     for index, param in enumerate(params):
-        if type(param) is nodes.RestElement:
+        kind = type(param)
+        if env is not None:
+            # A name in the function's own record: binding it runs no JS.
+            if kind is nodes.Identifier:
+                value = args[index] if index < count else Undefined
+                env.initialize_binding(param.name, value)
+                continue
+            if kind is nodes.AssignmentPattern:
+                name = param.left
+                if type(name) is nodes.Identifier:
+                    value = args[index] if index < count else Undefined
+                    if value is Undefined:
+                        value = evaluate_named(param.right, name.name, cx)
+                        if type(value) is GeneratorType:
+                            value = yield value
+                    env.initialize_binding(name.name, value)
+                    continue
+            elif kind is nodes.RestElement:
+                name = param.argument
+                if type(name) is nodes.Identifier:
+                    rest = operations.create_array_from_list(args[index:], cx.realm)
+                    env.initialize_binding(name.name, rest)
+                    continue
+        if kind is nodes.RestElement:
             argument = param.argument
             reference = yield _target(argument, cx, env)
             rest = operations.create_array_from_list(args[index:], cx.realm)

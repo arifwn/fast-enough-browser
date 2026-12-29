@@ -1,9 +1,9 @@
 """Evaluation of expressions (ECMA-262 13).
 
 A plain function here may only evaluate *leaf* nodes (literals, identifiers
-and ``this``), which never evaluate another node: anything deeper is left to
-a generator, so that no chain of operators or member accesses nests on the
-Python stack.
+and ``this``), which never evaluate another node, or call ``quick``, which
+never recurses: anything deeper is left to a generator, so that no chain of
+operators or member accesses nests on the Python stack.
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ from fastenough.js.python.runtime.errors import (
     throw_type_error,
 )
 from fastenough.js.python.runtime.exotics import ArrayObject
+from fastenough.js.python.runtime.functions import BuiltinFunction
 from fastenough.js.python.runtime.objects import JSObject
 from fastenough.js.python.runtime.private import private_get, private_has
-from fastenough.js.python.runtime.symbols import Symbol
 
 from .async_functions import await_expression
 from .async_generators import yield_expression
@@ -41,8 +41,20 @@ from .functions import (
     is_anonymous_function_definition,
 )
 from .operators import BINARY
+from .quick import (
+    MISS,
+    assign,
+    condition,
+    load,
+    operand,
+    property_key,
+    short_circuits,
+    typeof_name,
+    update,
+)
 from .references import (
     ENV,
+    PROPERTY,
     Reference,
     get_binding,
     get_value,
@@ -167,9 +179,34 @@ def _computed_key(node: Any, cx: Any) -> Any:
 
 
 def _object(node: Any, cx: Any) -> Any:
-    """``sec-object-initializer-runtime-semantics-evaluation``."""
+    """``sec-object-initializer-runtime-semantics-evaluation``: at once while
+    the properties are plain and nothing runs JS, then a generator for the
+    rest. No script can see the object before it is made, so its data
+    properties are written directly.
+    """
     obj = JSObject(cx.realm.intrinsics["%Object.prototype%"])
-    for prop in node.properties:
+    properties = obj.properties
+    for index, prop in enumerate(node.properties):
+        if (
+            type(prop) is nodes.SpreadElement
+            or prop.kind != "init"
+            or prop.method
+            or prop.computed
+        ):
+            return _object_from(node, obj, index, cx)
+        key = property_name(prop, cx)
+        if key == "__proto__" and not prop.shorthand:
+            return _object_from(node, obj, index, cx)
+        value = operand(prop.value, cx)
+        if value is MISS:
+            return _object_from(node, obj, index, cx)
+        properties[key] = PropertyDescriptor(value, True, True, True)
+    return obj
+
+
+def _object_from(node: Any, obj: JSObject, first: int, cx: Any) -> Any:
+    properties = obj.properties
+    for prop in node.properties[first:]:
         if type(prop) is nodes.SpreadElement:
             from .iteration import spread_into_object
 
@@ -202,7 +239,7 @@ def _object(node: Any, cx: Any) -> Any:
             value = evaluate_named(value_node, key, cx)
             if type(value) is GeneratorType:
                 value = yield value
-        yield obj.define_own_property(key, PropertyDescriptor(value, True, True, True))
+        properties[key] = PropertyDescriptor(value, True, True, True)
     return obj
 
 
@@ -216,10 +253,21 @@ def _sequence(node: Any, cx: Any) -> Any:
 
 
 def _conditional(node: Any, cx: Any) -> Any:
-    test = evaluate(node.test, cx)
-    if type(test) is GeneratorType:
-        test = yield test
+    test = condition(node.test, cx)
+    if test is MISS:
+        return _conditional_of(node, None, cx)
     branch = node.consequent if conversions.to_boolean(test) else node.alternate
+    value = operand(branch, cx)
+    return _conditional_of(node, branch, cx) if value is MISS else value
+
+
+def _conditional_of(node: Any, branch: Any, cx: Any) -> Any:
+    """``branch`` is ``None`` while the test is still to be evaluated."""
+    if branch is None:
+        test = evaluate(node.test, cx)
+        if type(test) is GeneratorType:
+            test = yield test
+        branch = node.consequent if conversions.to_boolean(test) else node.alternate
     value = evaluate(branch, cx)
     if type(value) is GeneratorType:
         value = yield value
@@ -231,19 +279,28 @@ def _conditional(node: Any, cx: Any) -> Any:
 
 def _member(node: Any, cx: Any) -> Any:
     target = node.object
-    if type(target) not in LEAVES:
+    if type(target) in LEAVES:
+        base = evaluate(target, cx)
+        if type(base) is GeneratorType:
+            return _member_of(node, base, cx)
+    else:
         if type(target) is nodes.Super:
             return _super_member(node, cx)
-        return _member_of(node, None, cx)
-    base = evaluate(target, cx)
-    if type(base) is GeneratorType:
-        return _member_of(node, base, cx)
+        base = load(target, cx)
+        if base is MISS:
+            return _member_of(node, None, cx)
     prop = node.property
     if node.optional and (base is Undefined or base is Null):
         return SHORT
-    if not node.computed and type(prop) is nodes.Identifier:
-        cx.node = node
-        return get_value(base, prop.name, cx)
+    if not node.computed:
+        if type(prop) is nodes.Identifier:
+            cx.node = node
+            return get_value(base, prop.name, cx)
+    elif type(prop) in LEAVES:
+        key = evaluate(prop, cx)
+        if type(key) is not GeneratorType:
+            cx.node = node
+            return get_value(base, key, cx)
     return _member_of(node, None, cx, base)
 
 
@@ -402,16 +459,56 @@ def _call(node: Any, cx: Any) -> Any:
         from .classes import super_call
 
         return (yield super_call(node, cx))
-    pair = yield evaluate_callee(callee, cx)
-    if pair is SHORT:
-        return SHORT
-    function, this = pair
+    kind = type(callee)
+    if kind is nodes.MemberExpression and type(callee.object) is not nodes.Super:
+        # As ``evaluate_callee``, without a generator of its own.
+        this = evaluate(callee.object, cx)
+        if type(this) is GeneratorType:
+            this = yield this
+        if this is SHORT or (callee.optional and (this is Undefined or this is Null)):
+            return SHORT
+        prop = callee.property
+        if callee.computed:
+            key = evaluate(prop, cx)
+            if type(key) is GeneratorType:
+                key = yield key
+        else:
+            key = prop.name
+        cx.node = callee
+        if type(prop) is nodes.PrivateIdentifier:
+            function = private_get(this, cx.private_environment.resolve(key))
+        else:
+            function = get_value(this, key, cx)
+        if type(function) is GeneratorType:
+            function = yield function
+    else:
+        this = Undefined
+        function = None
+        if kind is nodes.Identifier:
+            value = identifier(callee, cx)
+            # A generator means an object environment may be on the way, which
+            # gives the call its ``this``. One not started has done nothing.
+            if type(value) is not GeneratorType:
+                cx.node = callee
+                function = value
+        if function is None:
+            pair = yield evaluate_callee(callee, cx)
+            if pair is SHORT:
+                return SHORT
+            function, this = pair
     if node.optional and (function is Undefined or function is Null):
         return SHORT
-    if node.arguments:
-        args = yield evaluate_arguments(node.arguments, cx)
-    else:
-        args = []
+    args = []
+    for argument in node.arguments:
+        if type(argument) is nodes.SpreadElement:
+            from .iteration import spread_into_list
+
+            yield spread_into_list(argument, args, cx)
+            continue
+        value = evaluate(argument, cx)
+        if type(value) is GeneratorType:
+            value = yield value
+        args.append(value)
     cx.node = node
     if not (isinstance(function, JSObject) and function.call is not None):
         raise throw_type_error(f"{describe(callee)} is not a function")
@@ -424,7 +521,20 @@ def _call(node: Any, cx: Any) -> Any:
         from fastenough.js.python.builtins.global_eval import direct_eval
 
         return (yield direct_eval(args, cx))
-    return (yield function.call(this, args))
+    if type(function).call is not BuiltinFunction.call:
+        return (yield function.call(this, args))
+    # ``BuiltinFunction.call`` here, so that a built-in that runs no JS takes
+    # no generator. No slice can be suspended under one, so the ``finally``
+    # never runs late.
+    agent = function.realm.agent
+    agent.push_context(function, function.realm)
+    try:
+        result = function.behaviour(this, args, Undefined)
+        if type(result) is GeneratorType:
+            result = yield result
+        return result
+    finally:  # bookkeeping: must run on termination too
+        agent.pop_context()
 
 
 def _new(node: Any, cx: Any) -> Any:
@@ -432,10 +542,7 @@ def _new(node: Any, cx: Any) -> Any:
     constructor = evaluate(node.callee, cx)
     if type(constructor) is GeneratorType:
         constructor = yield constructor
-    if node.arguments:
-        args = yield evaluate_arguments(node.arguments, cx)
-    else:
-        args = []
+    args = (yield evaluate_arguments(node.arguments, cx)) if node.arguments else []
     cx.node = node
     if not (isinstance(constructor, JSObject) and constructor.construct is not None):
         raise throw_type_error(f"{describe(node.callee)} is not a constructor")
@@ -453,25 +560,6 @@ def _meta_property(node: Any, cx: Any) -> Any:
 # Unary and update operators
 
 
-def _typeof_name(value: Any) -> str:
-    kind = type(value)
-    if value is Undefined:
-        return "undefined"
-    if value is Null:
-        return "object"
-    if kind is bool:
-        return "boolean"
-    if kind is float:
-        return "number"
-    if kind is str:
-        return "string"
-    if kind is BigInt:
-        return "bigint"
-    if isinstance(value, Symbol):
-        return "symbol"
-    return "object" if value.call is None else "function"
-
-
 def _unary(node: Any, cx: Any) -> Any:
     operator = node.operator
     if operator == "delete":
@@ -484,6 +572,9 @@ def _unary(node: Any, cx: Any) -> Any:
         if type(value) is not GeneratorType:
             return _apply_unary(operator, value)
         return _unary_of(operator, value, cx, argument)
+    value = load(argument, cx)
+    if value is not MISS:
+        return _apply_unary(operator, value)
     return _unary_of(operator, None, cx, argument)
 
 
@@ -502,7 +593,7 @@ def _apply_unary(operator: str, value: Any) -> Any:
     if operator == "!":
         return not conversions.to_boolean(value)
     if operator == "typeof":
-        return _typeof_name(value)
+        return typeof_name(value)
     if operator == "void":
         return Undefined
     if operator == "+":
@@ -534,11 +625,11 @@ def _typeof_identifier(node: Any, cx: Any) -> Any:
     value = env.get_binding_value(node.name, cx.strict)
     if type(value) is GeneratorType:
         return _typeof_value(value)
-    return _typeof_name(value)
+    return typeof_name(value)
 
 
 def _typeof_value(pending: Any) -> Any:
-    return _typeof_name((yield pending))
+    return typeof_name((yield pending))
 
 
 def _typeof_resolved(node: Any, pending: Any, cx: Any) -> Any:
@@ -548,7 +639,7 @@ def _typeof_resolved(node: Any, pending: Any, cx: Any) -> Any:
     value = env.get_binding_value(node.name, cx.strict)
     if type(value) is GeneratorType:
         value = yield value
-    return _typeof_name(value)
+    return typeof_name(value)
 
 
 def _delete(node: Any, cx: Any) -> Any:
@@ -617,18 +708,11 @@ def reference_of(node: Any, cx: Any) -> Any:
 
 
 def _update(node: Any, cx: Any) -> Any:
-    target = node.argument
+    value = update(node, cx)
+    if value is not MISS:
+        return value
     delta = 1.0 if node.operator == "++" else -1.0
-    if type(target) is nodes.Identifier:
-        env = resolve(target.name, cx)
-        if env is not None and type(env) is not GeneratorType and not env.runs_js:
-            # A mutable declarative binding holding a number: nothing to run.
-            binding = env.bindings[target.name]
-            value = binding.value
-            if type(value) is float and binding.mutable:
-                binding.value = value + delta
-                return value + delta if node.prefix else value
-    return _update_reference(node, target, delta, cx)
+    return _update_reference(node, node.argument, delta, cx)
 
 
 def _update_reference(node: Any, target: Any, delta: float, cx: Any) -> Any:
@@ -653,18 +737,24 @@ def _update_reference(node: Any, target: Any, delta: float, cx: Any) -> Any:
 
 def _binary(node: Any, cx: Any) -> Any:
     left = node.left
-    if type(left) not in LEAVES:
-        return _binary_both(node, cx)
-    value = evaluate(left, cx)
-    if type(value) is GeneratorType:
-        return _binary_after_left(node, value, cx)
+    if type(left) in LEAVES:
+        value = evaluate(left, cx)
+        if type(value) is GeneratorType:
+            return _binary_after_left(node, value, cx)
+    else:
+        value = operand(left, cx)
+        if value is MISS:
+            return _binary_both(node, cx)
     right = node.right
     if type(right) in LEAVES:
         other = evaluate(right, cx)
-        if type(other) is not GeneratorType:
-            return BINARY[node.operator](value, other)
-        return _binary_after_right(node, value, other)
-    return _binary_right(node, value, cx)
+        if type(other) is GeneratorType:
+            return _binary_after_right(node, value, other)
+    else:
+        other = operand(right, cx)
+        if other is MISS:
+            return _binary_right(node, value, cx)
+    return BINARY[node.operator](value, other)
 
 
 def _binary_both(node: Any, cx: Any) -> Any:
@@ -716,19 +806,16 @@ def _binary_after_right(node: Any, left: Any, pending: Any) -> Any:
     return result
 
 
-def _short_circuits(operator: str, value: Any) -> bool:
-    if operator == "&&":
-        return not conversions.to_boolean(value)
-    if operator == "||":
-        return conversions.to_boolean(value)
-    return not (value is Undefined or value is Null)  # ??
-
-
 def _logical(node: Any, cx: Any) -> Any:
+    value = condition(node, cx)
+    return _logical_of(node, cx) if value is MISS else value
+
+
+def _logical_of(node: Any, cx: Any) -> Any:
     value = evaluate(node.left, cx)
     if type(value) is GeneratorType:
         value = yield value
-    if _short_circuits(node.operator, value):
+    if short_circuits(node.operator, value):
         return value
     value = evaluate(node.right, cx)
     if type(value) is GeneratorType:
@@ -741,7 +828,8 @@ def _assignment(node: Any, cx: Any) -> Any:
     left = node.left
     if type(left) in (nodes.ObjectPattern, nodes.ArrayPattern):
         return _destructuring_assignment(node, cx)
-    return _assign(node, cx)
+    value = assign(node, cx)
+    return _assign(node, cx) if value is MISS else value
 
 
 def _destructuring_assignment(node: Any, cx: Any) -> Any:
@@ -764,7 +852,9 @@ def _assign(node: Any, cx: Any) -> Any:
             env = yield env
         reference = None
     else:
-        reference = yield reference_of(left, cx)
+        reference = _property_reference(left, cx)
+        if reference is None:
+            reference = yield reference_of(left, cx)
     if operator == "=":
         if reference is None and not left.parens:
             value = evaluate_named(right, left.name, cx)
@@ -782,7 +872,7 @@ def _assign(node: Any, cx: Any) -> Any:
             old = yield old
         operator = operator[:-1]
         if operator in ("&&", "||", "??"):
-            if _short_circuits(operator, old):
+            if short_circuits(operator, old):
                 return old
             if reference is None and not left.parens:
                 value = evaluate_named(right, left.name, cx)
@@ -806,6 +896,22 @@ def _assign(node: Any, cx: Any) -> Any:
     if pending is not None:
         yield pending
     return value
+
+
+def _property_reference(node: Any, cx: Any) -> Any:
+    """``member_reference`` of a load and a plain key, without a generator, or
+    ``None``.
+    """
+    if type(node) is not nodes.MemberExpression:
+        return None
+    base = load(node.object, cx)
+    if base is MISS:
+        return None
+    key = property_key(node, cx)
+    if key is MISS:
+        return None
+    cx.node = node
+    return Reference(PROPERTY, base, key)
 
 
 def _template(node: Any, cx: Any) -> Any:

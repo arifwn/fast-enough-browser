@@ -14,13 +14,18 @@ from typing import Any
 from fastenough.js.api.strings import from_code_units
 from fastenough.js.api.values import BigInt, Null, Undefined
 from fastenough.js.python.parser import nodes
-from fastenough.js.python.runtime import conversions, operations
+from fastenough.js.python.runtime import conversions, numbers, operations
 from fastenough.js.python.runtime.environments import GlobalEnvironment, not_defined
 from fastenough.js.python.runtime.errors import (
     throw_reference_error,
     throw_type_error,
 )
-from fastenough.js.python.runtime.objects import JSObject, array_index
+from fastenough.js.python.runtime.objects import (
+    JSObject,
+    array_index,
+    get_now,
+    set_now,
+)
 from fastenough.js.python.runtime.private import private_get, private_set
 from fastenough.js.python.runtime.symbols import Symbol
 
@@ -45,11 +50,14 @@ def identifier(node: Any, cx: Any) -> Any:
     name = node.name
     env = cx.lexical_environment
     while env is not None:
-        # The global record's declarative bindings run no JS either.
-        if env.runs_js and (
-            type(env) is not GlobalEnvironment or name not in env.bindings
-        ):
-            return _look_up(env, node, cx)
+        # The global record's declarative bindings run no JS either, nor do
+        # the global object's own data properties.
+        if env.runs_js:
+            if type(env) is not GlobalEnvironment:
+                return _look_up(env, node, cx)
+            if name not in env.bindings:
+                prop = env.own_data_property(name)
+                return _look_up(env, node, cx) if prop is None else prop.value
         binding = env.bindings.get(name)
         if binding is not None:
             value = binding.value
@@ -88,7 +96,9 @@ def resolve(name: str, cx: Any) -> Any:
     env = cx.lexical_environment
     while env is not None:
         if env.runs_js:
-            if type(env) is GlobalEnvironment and name in env.bindings:
+            if type(env) is GlobalEnvironment and (
+                name in env.bindings or env.own_data_property(name) is not None
+            ):
                 return env
             return _resolve(env, name)
         if name in env.bindings:
@@ -163,8 +173,11 @@ def get_value(base: Any, key: Any, cx: Any) -> Any:
     """
     if base is Undefined or base is Null:
         raise nullish_error(base, key, "read")
-    if type(key) is not str and not isinstance(key, Symbol):
-        return _get_converted(base, key, cx)
+    if type(key) is not str:
+        if type(key) is float:  # ``ToString`` of a Number runs no JS.
+            key = numbers.number_to_string(key)
+        elif not isinstance(key, Symbol):
+            return _get_converted(base, key, cx)
     kind = type(base)
     if kind is str:
         # A String wrapper's own properties are just these.
@@ -175,7 +188,8 @@ def get_value(base: Any, key: Any, cx: Any) -> Any:
             return base[index]
         return cx.realm.intrinsics["%String.prototype%"].get(key, base)
     if isinstance(base, JSObject):
-        return base.get(key, base)
+        value = get_now(base, key)
+        return base.get(key, base) if value is None else value
     if kind is float:
         name = "%Number.prototype%"
     elif kind is bool:
@@ -252,6 +266,13 @@ class Reference:
             return put_binding(self.base, self.key, value, cx)
         if kind == PRIVATE:
             return private_set(self.base, self.key, value)
+        if (
+            kind == PROPERTY
+            and isinstance(self.base, JSObject)
+            and (type(self.key) is str or isinstance(self.key, Symbol))
+            and set_now(self.base, self.key, value)
+        ):
+            return None
         return self._put_property(value, cx)
 
     def _put_property(self, value: Any, cx: Any) -> Any:

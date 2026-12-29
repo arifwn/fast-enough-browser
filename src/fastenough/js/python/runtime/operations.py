@@ -195,6 +195,43 @@ def invoke(value: Any, key: Any, args: list[Any] | None = None) -> Operation:
     return (yield call(function, value, args))
 
 
+def has_instance(this: Any, args: list[Any], new_target: Any) -> Any:
+    """The behaviour of ``%Function.prototype[@@hasInstance]%``
+    (``sec-function.prototype-%symbol.hasinstance%``).
+    """
+    return ordinary_has_instance(this, functions.arg(args, 0))
+
+
+def instanceof_now(value: Any, target: Any) -> Any:
+    """``InstanceofOperator`` where it can run no JS: the answer, or ``None``
+    for :func:`instanceof_operator` to give. That is for a function whose
+    ``Symbol.hasInstance`` is :func:`has_instance` or absent,
+    with a ``prototype`` data property, and a chain of ordinary prototypes.
+    """
+    if not (isinstance(target, functions.FunctionObject) and target.plain_get):
+        return None
+    handler = objects.get_now(target, HAS_INSTANCE)
+    if handler is not Undefined and (
+        getattr(handler, "behaviour", None) is not has_instance
+    ):
+        return None
+    if isinstance(target, functions.BoundFunction):
+        return None
+    if not isinstance(value, objects.JSObject):
+        return False
+    prototype = objects.get_now(target, "prototype")
+    if not isinstance(prototype, objects.JSObject):
+        return None
+    while True:
+        if type(value).get_prototype_of is not objects.JSObject.get_prototype_of:
+            return None
+        value = value.prototype
+        if value is Null:
+            return False
+        if value is prototype:
+            return True
+
+
 def ordinary_has_instance(constructor: Any, o: Any) -> Operation:
     """``OrdinaryHasInstance`` (``sec-ordinaryhasinstance``)."""
     if not comparison.is_callable(constructor):
