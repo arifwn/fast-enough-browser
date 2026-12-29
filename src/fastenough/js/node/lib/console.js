@@ -82,6 +82,13 @@ function write(self, stream, args) {
   } catch (error) {
     // Node ignores a failing stream, but not running out of stack.
     if (error instanceof RangeError) throw error;
+    // A closed pipe on stdout or stderr is still an 'error' of that stream
+    // in Node, which ends a program that does not handle it.
+    if (error !== null && typeof error === 'object' && error.code === 'EPIPE' &&
+        (stream.fd === 1 || stream.fd === 2)) {
+      const target = require('process')[stream.fd === 1 ? 'stdout' : 'stderr'];
+      if (!target.destroyed) target.destroy(error);
+    }
   }
 }
 

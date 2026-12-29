@@ -423,17 +423,6 @@ class EventLoop:
                 del self._timers[timer.value]
                 self._call(self.run_timer, timer.value)
 
-    def _flush_output(self) -> None:
-        """Before the loop waits: what the program wrote shows now, as Node
-        writes at once (a pipe's buffer would hold it back, or lose it to a
-        kill), without a system call for every write.
-        """
-        for stream in (self.runtime.stdout, self.runtime.stderr):
-            try:
-                stream.flush()
-            except (OSError, ValueError):  # a closed or broken pipe
-                pass
-
     def _wait(self) -> None:
         """Node's poll phase: block in ``select`` for I/O and worker completions."""
         has_completions = self._has_completions()
@@ -446,7 +435,6 @@ class EventLoop:
             if first is not None:
                 delay = first.due - self.clock()
                 if delay > 0:
-                    self._flush_output()
                     self.sleep(delay)
             return
 
@@ -461,8 +449,6 @@ class EventLoop:
                 delay = first.due - self.clock()
                 timeout = max(0.0, delay / 1000.0)
 
-        if timeout != 0.0:
-            self._flush_output()
         ready = poll.selector.select(timeout)
         wakeup = False
         io_ready: list[tuple[IoHandle, int]] = []

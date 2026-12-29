@@ -676,7 +676,7 @@ Differences from Node 26.15.0:
 - Filesystem watchers and `dgram` are not implemented yet.
 - No `rejectionHandled` event.
 - A `process.nextTick` costs about 0.2 ms on the reference engine.
-- `stdout` and `stderr` are `Writable`s whose writes happen synchronously and always return true. On a pipe their text is buffered, and the loop flushes it whenever it is about to wait (`Loop._flush_output`), so output shows as soon as a program waits for anything, as Node's does, without a system call for every write; once a program reads `process.stdin` or starts a child process, each line is also written as it is made.
+- `stdout` and `stderr` are `Writable`s whose writes happen synchronously and always return true. Each write reaches the fd at once (`bindings/stdio.py` flushes it), as Node writes synchronously, so text comes in order with what the program or a child writes to the fd itself and shows during a busy loop. A reader that went away makes `write EPIPE` an `'error'` of the stream (from `console` too), which ends a program that does not handle it, as in Node.
 - There is no `readline`.
 - `versions` holds `node`, `unicode` and `fastenough`, `release` has only `name` and `lts`, `features` and `config` are minimal, and `process.title` does not rename the process.
 - `memoryUsage()` gives the peak resident size as `rss` (0 on Windows) and 0 for everything else.
@@ -731,7 +731,7 @@ Known differences from Node 26.15.0:
 
 Known differences from Node 26.15.0:
 
-- `WriteStream` extends `stream.Writable` and `ReadStream` extends `stream.Readable`, not `net.Socket` / `stream.Duplex` (socket methods and automatic `SIGWINCH` `resize` events are omitted; call `_refreshSize()` to re-read window size).
+- `WriteStream` extends `stream.Writable`, and `ReadStream` extends the fd `Duplex` of `lib/internal/stream_base.js`; neither is a `net.Socket` (socket methods and automatic `SIGWINCH` `resize` events are omitted; call `_refreshSize()` to re-read window size).
 - On Windows (where `termios` does not import), `setRawMode` updates `isRaw`/`rawMode` without changing console mode.
 - `new tty.WriteStream(fd)` does not validate that `fd` is writable beyond `isatty(fd)`.
 
@@ -767,6 +767,7 @@ Known differences from Node 26.15.0:
 
 Known differences from Node 26.15.0:
 
+- A child's `stdin`, `stdout` and `stderr`, and `process.stdin` on a pipe, are the descriptor `Duplex`, not a `net.Socket` (`instanceof net.Socket` is false; Node's are sockets).
 - `process.execPath` is the Python interpreter, so `spawn(process.execPath, ['script.js'])` runs Python, not JavaScript; use `fork`, whose `spawnargs` include `-u -P -m fastenough.js`.
 - Passing handles is not supported (`send(message, socket)` throws `ERR_INVALID_HANDLE_TYPE`), nor is `serialization: 'advanced'` (`ERR_NOT_SUPPORTED_YET`).
 - `'close'` is emitted for a child the parent disconnected from; Node 26.15.0 never emits it there.

@@ -5,6 +5,7 @@ streams.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 from typing import TYPE_CHECKING, Any
@@ -42,17 +43,38 @@ def create(runtime: Runtime) -> js.Object:
             pass
 
     def write(fd: Any, text: Any) -> None:
-        # Node writes at once: keep the two streams in order.
-        if fd == 2:
-            flush(1)
+        # Node writes at once (synchronously, on a pipe too): flushed here, so
+        # the text comes before what the program writes to the fd itself or a
+        # child writes, and shows during a busy loop or a kill.
         target = stream(fd)
         try:
-            target.write(_text(text))
-        except UnicodeEncodeError:  # a stream that is not UTF-8
-            encoding = getattr(target, "encoding", None) or "utf-8"
-            target.write(_text(text).encode(encoding, "replace").decode(encoding))
+            try:
+                target.write(_text(text))
+            except UnicodeEncodeError:  # a stream that is not UTF-8
+                encoding = getattr(target, "encoding", None) or "utf-8"
+                target.write(_text(text).encode(encoding, "replace").decode(encoding))
+            target.flush()
         except BrokenPipeError:
+            raise js.ThrowError(_broken_pipe(target)) from None
+        except (OSError, ValueError):
             pass
+
+    def _broken_pipe(target: Any) -> js.Object:
+        """Node's ``write EPIPE`` when the reader is gone (it ends a program
+        that does not handle it). What is still buffered can never be written:
+        the fd goes to ``/dev/null`` so that nothing tries again at the exit.
+        """
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(null, target.fileno())
+            finally:
+                os.close(null)
+        except (OSError, ValueError, AttributeError):
+            pass
+        from .stream_wrap import system_error
+
+        return system_error(runtime, errno.EPIPE, "write")
 
     def is_tty(fd: Any) -> bool:
         try:

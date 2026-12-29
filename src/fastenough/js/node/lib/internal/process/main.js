@@ -260,7 +260,13 @@ function outputStream(fd) {
         }
         text = decodeUtf8(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
       }
-      stdio.write(fd, text);
+      try {
+        stdio.write(fd, text);
+      } catch (error) {
+        // `write EPIPE`: the stream emits it as 'error', as Node's does.
+        callback(error);
+        return;
+      }
       callback();
     },
     final(callback) {
