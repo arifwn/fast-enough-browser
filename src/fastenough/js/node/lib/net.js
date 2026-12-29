@@ -249,6 +249,10 @@ Socket.prototype.connect = function connect(...args) {
     this._handle = null;
     this[kPeerName] = null;
     this[kSockName] = null;
+    // Both sides are open again (`_undestroy` keeps a finished one shut).
+    delete this.write;
+    this._writableState.writable = true;
+    this._readableState.readable = true;
     this._undestroy();
   }
   if (callback !== null) this.once('connect', callback);
@@ -622,7 +626,9 @@ Socket.prototype._destroy = function _destroy(error, callback) {
     const write = this[kWrite];
     this[kWrite] = null;
     // As libuv, which finishes a cancelled write before the close.
-    if (write !== null) setImmediate(write);
+    if (write !== null) {
+      setImmediate(write, errnoException(binding.status('ECANCELED'), 'write'));
+    }
     setImmediate(emitClose, this, Boolean(error));
     callback(error);
   } else {

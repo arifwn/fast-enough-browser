@@ -808,6 +808,37 @@ Known differences from Node 26.15.0:
 - **`structuredClone`**: uses an explicit work stack so a 100,000-deep object succeeds where Node throws `RangeError: Maximum call stack size exceeded`. `Proxy` objects cannot be distinguished from their targets through `js.api`, so a proxy to a cloneable target clones as that target instead of throwing `DataCloneError`. `AggregateError` clones as `Error` without `errors`, and `SharedArrayBuffer` does not exist.
 - **`-e` / `-p` built-in globals**: reading an unimplemented built-in module global (such as `zlib`) throws `ERR_NOT_SUPPORTED_YET` when its getter runs; in the REPL, `crypto` is now Web Crypto (matching Node 26, superseding the older note under `crypto` above).
 
+## js.node: net and dns
+
+`require('net')`, `require('dns')` and `require('dns/promises')` follow Node 26.15.0 for TCP and Unix stream sockets:
+
+- **`net.Socket`** (a `Duplex`): `connect` in all its forms (port and host, path, options with `localAddress`, `localPort`, `family`, `timeout`, `lookup`, `autoSelectFamily` and `autoSelectFamilyAttemptTimeout`), `net.connect` and `net.createConnection`, writes before the connection is there, `cork`/`uncork`, `end` with `allowHalfOpen`, `destroy`, `destroySoon`, `resetAndDestroy`, `setEncoding`, `setTimeout`, `setNoDelay`, `setKeepAlive`, `address()` and the `remote*` and `local*` getters, `bytesRead`, `bytesWritten`, `pending`, `connecting`, `readyState`, `ref`/`unref`, the `signal` option and `new net.Socket({ fd })` over a socket's descriptor. System errors have Node's `errno`, `code`, `syscall`, `address` and `port`.
+- **`net.Server`** and `net.createServer`: `listen` with a port and host, options, a path or nothing (dual-stack `::`, or `0.0.0.0` without IPv6), `close`, `address`, `getConnections`, `maxConnections` with `'drop'`, `ref`/`unref`, `listening`, and the options `allowHalfOpen`, `pauseOnConnect`, `noDelay`, `keepAlive`, `keepAliveInitialDelay`, `highWaterMark`, `ipv6Only` and `signal`. A Unix server's file is removed when it closes or the program ends.
+- **`net.isIP`, `isIPv4`, `isIPv6`** and the `autoSelectFamily` defaults (`true`, 250 ms).
+- **`dns.lookup` and `dns.lookupService`**, with the promise forms (also through `util.promisify`), `getDefaultResultOrder`/`setDefaultResultOrder` (`verbatim` by default) and the error code constants.
+
+How it is built:
+
+- `bindings/tcp.py` keeps Python `socket` objects by number and watches each with `Loop.add_io` only while something is wanted from it (reading, a connection, the rest of a write, or listening). A paused socket therefore neither reads nor keeps the program alive, and a pending connection or write keeps it alive even after `unref()`. A read takes at most 64 KiB. A write is tried at once; what is left is copied and sent when the socket is writable. Each socket has one JS function that the loop calls, so the binding never calls JS from a host function.
+- `bindings/dns.py` runs `getaddrinfo` and `getnameinfo` on `UV_THREADPOOL_SIZE` worker threads of its own (`Loop.start_job`).
+- `lib/net.js` and `lib/internal/net/` are the API: argument checks, errors, the stream, the server and the attempts of `autoSelectFamily`. A socket's `'close'` and the end of a half-close come through `setImmediate`, where libuv has its close and request callbacks.
+- Nothing of it loads before a program uses `net` or `dns`.
+
+Figures (CPython 3.15.2, Linux, `127.0.0.1`, both ends in one process): 100 MiB written to an echo server and read back takes 14 s (Node 26.15.0: 0.13 to 0.17 s), and 1,000 connections one after another, each getting one byte, take 24 s (Node: 0.2 s), measured on an 8-core machine with a load of about 5. The time goes into the interpreter running the stream code, about 4 ms for each 64 KiB chunk through both sockets, not into the binding.
+
+Known differences from Node 26.15.0:
+
+- **Not there**: `tls`, `http`, `dgram`, `net.BlockList` and `net.SocketAddress` (they throw `ERR_NOT_SUPPORTED_YET`), `net.BoundSocket`, passing sockets or servers to child processes, and `cluster`.
+- **`dns`**: the `resolve*` functions, `reverse`, `Resolver`, `setServers` and `getServers` need a DNS client and throw `ERR_NOT_SUPPORTED_YET`. Lookups have their own thread pool instead of sharing the one of `fs`.
+- **Sockets**: no `onread` option, `setTypeOfService`/`getTypeOfService` or legacy `_connecting`, `_bytesDispatched` and `_reset`. `new net.Socket({ fd })` takes only sockets; a pipe or file descriptor throws `ENOTSOCK`. `_handle` is our own object, not libuv's wrap. `_writev` joins the chunks and sends them once, without `writev(2)`.
+- **Servers**: `listen` takes no handle or `{ fd }`, and ignores `exclusive`, `reusePort`, `readableAll` and `writableAll`.
+- **`[Symbol.asyncDispose]`** is missing, as the engine has no `Symbol.asyncDispose`.
+- **Custom `lookup`**: an empty list of addresses is `ERR_INVALID_IP_ADDRESS`; Node throws a `TypeError` from inside `net`.
+- **`AggregateError`** of several failed attempts has Node's `code` and `errors`, but `util.inspect` heads it without the `[ECONNREFUSED]`.
+- **`resetAndDestroy`** of a Unix socket just closes it; Node throws `ERR_INVALID_HANDLE_TYPE`.
+- **Order of events**: a socket's `'close'` runs as an immediate, not in libuv's close phase, so it can come in another order relative to immediates set in the same turn. Nothing here has `async_hooks` or diagnostics channels.
+- **Platforms**: tested on Linux only.
+
 ## Current state
 
 Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.
