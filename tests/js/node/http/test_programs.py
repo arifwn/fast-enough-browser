@@ -1,4 +1,4 @@
-"""``http``: the client, ``Agent`` and the header checks, as Node 26.15.0 prints
+"""``http``: the client, ``Agent``, the server and the header checks, as Node 26.15.0 prints
 them (the ``.out`` files; ``make.py`` wrote them).
 The server is ``peers.py``, plain sockets on a thread.
 """
@@ -26,7 +26,10 @@ def port() -> Iterator[int]:
     stop()
 
 
-@pytest.mark.parametrize("name", ["client", "agent", "errors"])
+@pytest.mark.parametrize(
+    "name",
+    ["client", "agent", "errors", "server", "lifecycle"],
+)
 def test_program(name: str, port: int) -> None:
     out, err = io.StringIO(), io.StringIO()
     runtime = Runtime(stdout=out, stderr=err, env={"PORT": str(port)})
@@ -34,3 +37,22 @@ def test_program(name: str, port: int) -> None:
     assert (runtime.run_loop(), err.getvalue()) == (0, "")
     expected = (DATA / f"{name}.out").read_text(encoding="utf-8")
     assert out.getvalue().replace(str(port), "PORT") == expected
+
+
+def test_what_is_refused_here_and_not_by_node() -> None:
+    out, err = io.StringIO(), io.StringIO()
+    runtime = Runtime(stdout=out, stderr=err, env={})
+    runtime.run_script(
+        """
+        const http = require('http');
+        for (const call of [
+          () => http.createServer({ insecureHTTPParser: true }),
+          () => http.request({ insecureHTTPParser: true }),
+        ]) {
+          try { call(); } catch (error) { console.log(error.code); }
+        }
+        """,
+        url="[eval]",
+    )
+    assert (runtime.run_loop(), err.getvalue()) == (0, "")
+    assert out.getvalue() == "ERR_NOT_SUPPORTED_YET\n" * 2

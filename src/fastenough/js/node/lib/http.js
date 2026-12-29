@@ -10,8 +10,13 @@ const {
   validateHeaderValue,
 } = require('internal/http/outgoing');
 const common = require('internal/http/common');
+const server = require('internal/http/server');
 
 const { Object } = globalThis;
+
+function createServer(options, requestListener) {
+  return new server.Server(options, requestListener);
+}
 
 function request(url, options, callback) {
   return new ClientRequest(url, options, callback);
@@ -37,7 +42,11 @@ module.exports = {
   IncomingMessage,
   METHODS: common.methods,
   OutgoingMessage,
-  STATUS_CODES: require('internal/http/status'),
+  STATUS_CODES: server.STATUS_CODES,
+  Server: server.Server,
+  ServerResponse: server.ServerResponse,
+  _connectionListener: server.connectionListener,
+  createServer,
   get,
   isValidHeaderName,
   isValidHeaderValue,
