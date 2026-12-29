@@ -265,4 +265,14 @@ E('ERR_INVALID_URI', 'URI malformed', URIError);
 E('ERR_ARG_NOT_ITERABLE', '%s must be iterable', TypeError);
 E('ERR_EVENT_RECURSION', 'The event "%s" is already being dispatched');
 
+// js-node-webstreams.
+E('ERR_INVALID_STATE', 'Invalid state: %s', TypeError);
+E('ERR_MISSING_OPTION', '%s is required', TypeError);
+// Node also throws this one as a RangeError.
+codes.ERR_INVALID_ARG_VALUE.RangeError = makeNodeErrorWithCode(
+  RangeError, 'ERR_INVALID_ARG_VALUE',
+  (name, shown) =>
+    `The ${name.includes('.') ? 'property' : 'argument'} '${name}' is invalid. ` +
+    `Received ${shown}`);
+
 module.exports = { codes, E, describeReceived };

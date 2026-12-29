@@ -1,0 +1,1046 @@
+{
+ "pullAndBackpressure": [
+  [
+   "start",
+   2
+  ],
+  [
+   "pull",
+   2
+  ],
+  [
+   "after enqueue",
+   1
+  ],
+  [
+   "pull",
+   1
+  ],
+  [
+   "after enqueue",
+   0
+  ],
+  [
+   "idle",
+   2
+  ],
+  [
+   "pull",
+   1
+  ],
+  [
+   "after enqueue",
+   0
+  ],
+  [
+   "read",
+   0,
+   false
+  ],
+  [
+   "pull",
+   1
+  ],
+  [
+   "after enqueue",
+   0
+  ],
+  [
+   "read",
+   1,
+   false
+  ],
+  [
+   "pull",
+   1
+  ],
+  [
+   "after enqueue",
+   0
+  ],
+  [
+   "read",
+   2,
+   false
+  ],
+  [
+   "read",
+   3,
+   false
+  ],
+  [
+   "read",
+   4,
+   false
+  ],
+  [
+   "read",
+   "<undefined>",
+   true
+  ],
+  [
+   "closed"
+  ]
+ ],
+ "byteLengthStrategy": [
+  [
+   16
+  ],
+  [
+   6
+  ],
+  [
+   -4
+  ],
+  [
+   3,
+   1,
+   "size",
+   0
+  ],
+  [
+   "CountQueuingStrategy { highWaterMark: 3 }",
+   "ByteLengthQueuingStrategy { highWaterMark: 1 }"
+  ]
+ ],
+ "cancel": [
+  [
+   "source cancel",
+   "why"
+  ],
+  [
+   "<undefined>"
+  ],
+  [
+   {
+    "value": "<undefined>",
+    "done": true
+   }
+  ]
+ ],
+ "cancelByReader": [
+  [
+   "source cancel",
+   "stop"
+  ],
+  [
+   {
+    "value": "<undefined>",
+    "done": true
+   }
+  ]
+ ],
+ "errors": [
+  [
+   [
+    "Error",
+    null,
+    "start"
+   ]
+  ],
+  [
+   [
+    "Error",
+    null,
+    "async start"
+   ]
+  ],
+  [
+   [
+    "Error",
+    null,
+    "pull"
+   ]
+  ],
+  [
+   [
+    "Error",
+    null,
+    "pull"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is locked"
+   ]
+  ],
+  [
+   [
+    "Error",
+    null,
+    "cancel"
+   ]
+  ],
+  [
+   [
+    "Error",
+    null,
+    "later"
+   ],
+   null
+  ],
+  [
+   "ReadableStream { locked: true, state: 'errored', supportsBYOB: false }"
+  ]
+ ],
+ "tee": [
+  [
+   true,
+   false
+  ],
+  [
+   true,
+   0
+  ],
+  [
+   1,
+   2
+  ],
+  [
+   true
+  ],
+  [
+   1,
+   2
+  ],
+  [
+   true
+  ]
+ ],
+ "teeCancel": [
+  [
+   "cancelled",
+   [
+    "one",
+    "two"
+   ]
+  ],
+  [
+   "one done"
+  ],
+  [
+   "two done"
+  ]
+ ],
+ "byteTee": [
+  [
+   [
+    1,
+    2,
+    3
+   ],
+   [
+    1,
+    2,
+    3
+   ],
+   false
+  ]
+ ],
+ "byobMin": [
+  [
+   "pull",
+   0,
+   12,
+   0
+  ],
+  [
+   "pull",
+   3,
+   9,
+   0
+  ],
+  [
+   "pull",
+   6,
+   6,
+   0
+  ],
+  [
+   [
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3
+   ],
+   false,
+   0,
+   12
+  ]
+ ],
+ "byobRespondWithNewView": [
+  [
+   null
+  ],
+  [
+   [
+    7,
+    8
+   ]
+  ],
+  [
+   {}
+  ],
+  [
+   null
+  ],
+  [
+   true
+  ]
+ ],
+ "byobQueued": [
+  [
+   "Uint16Array",
+   [
+    1,
+    2,
+    3,
+    4
+   ],
+   false
+  ],
+  [
+   "DataView",
+   3,
+   false
+  ],
+  [
+   0,
+   true,
+   4
+  ]
+ ],
+ "byobCloseResponds": [
+  [
+   0,
+   4,
+   true,
+   null
+  ]
+ ],
+ "autoAllocate": [
+  [
+   "pull",
+   16
+  ],
+  [
+   [
+    9
+   ],
+   16
+  ]
+ ],
+ "releaseWhilePulling": [
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: Releasing reader"
+   ]
+  ],
+  [
+   [
+    1,
+    2
+   ]
+  ]
+ ],
+ "pooledBuffer": [
+  [
+   [
+    1,
+    1,
+    1
+   ]
+  ]
+ ],
+ "fromAsyncGenerator": [
+  [
+   "generator closed"
+  ],
+  [
+   [
+    1,
+    2,
+    3
+   ]
+  ],
+  [
+   1
+  ],
+  [
+   "generator closed"
+  ]
+ ],
+ "fromSyncIterable": [
+  [
+   [
+    1,
+    2
+   ]
+  ],
+  [
+   "a"
+  ],
+  [
+   "b"
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_ARG_NOT_ITERABLE",
+    "1 must be iterable"
+   ]
+  ]
+ ],
+ "asyncIteration": [
+  [
+   "got",
+   0
+  ],
+  [
+   "got",
+   1
+  ],
+  [
+   "cancel",
+   "<undefined>"
+  ],
+  [
+   false
+  ],
+  [
+   "got",
+   2
+  ],
+  [
+   false,
+   false
+  ],
+  [
+   "cancel",
+   "bye"
+  ],
+  [
+   {
+    "value": 4,
+    "done": false
+   },
+   {
+    "value": "bye",
+    "done": true
+   },
+   {
+    "value": "<undefined>",
+    "done": true
+   },
+   {
+    "value": 5,
+    "done": true
+   }
+  ],
+  [
+   "[object ReadableStream AsyncIterator]"
+  ]
+ ],
+ "locked": [
+  [
+   true
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is locked"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is locked"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is locked"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is locked"
+   ]
+  ],
+  [
+   false
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: The reader is not attached to a stream"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: Reader released"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: The reader is not attached to a stream"
+   ]
+  ]
+ ],
+ "releaseRejectsReads": [
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: Releasing reader"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: Reader released"
+   ]
+  ]
+ ],
+ "argumentErrors": [
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"source\" argument must be of type object. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"source\" argument must be of type object. Received null"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'source.type' is invalid. Received 'x'"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"source.pull\" property must be of type function. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"strategy\" argument must be of type object. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "RangeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'strategy.highWaterMark' is invalid. Received -1"
+   ]
+  ],
+  [
+   [
+    "RangeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'strategy.highWaterMark' is invalid. Received 'a'"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"strategy.size\" property must be of type function. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "RangeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'strategy.size' is invalid. Received [Function: size]"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'source.autoAllocateChunkSize' is invalid. Received 0"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"options\" argument must be of type object. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'options.mode' is invalid. Received 'x'"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The argument 'stream' must be a byte stream. Received ReadableStream { locked: false, state: 'readable', supportsBYOB: false }"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"stream\" argument must be an instance of ReadableStream. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    null,
+    "ReadableStream.prototype.getReader is not a constructor"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_ILLEGAL_CONSTRUCTOR",
+    "Illegal constructor"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_ILLEGAL_CONSTRUCTOR",
+    "Illegal constructor"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"init\" argument must be of type object. Received undefined"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_MISSING_OPTION",
+    "init.highWaterMark is required"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_THIS",
+    "Value of \"this\" must be of type ReadableStream"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_THIS",
+    "Value of \"this\" must be of type ReadableStream"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"view\" argument must be an instance of Buffer, TypedArray, or DataView. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: View or Viewed ArrayBuffer is zero-length or detached"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'options.min' must be greater than 0. Received 0"
+   ]
+  ],
+  [
+   [
+    "RangeError",
+    "ERR_OUT_OF_RANGE",
+    "The value of \"options.min\" is out of range. It must be <= view.length. Received 5"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"options.min\" property must be of type number. Received type string ('a')"
+   ]
+  ],
+  [
+   [
+    "RangeError",
+    "ERR_OUT_OF_RANGE",
+    "The value of \"options.min\" is out of range. It must be <= view.byteLength. Received 3"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"options\" argument must be of type object. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: Controller is already closed"
+   ],
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: Controller is already closed"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView. Received type number (1)"
+   ],
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: chunk ArrayBuffer is zero-length or detached"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is already closed"
+   ],
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: ReadableStream is already closed"
+   ]
+  ],
+  [
+   [
+    "RangeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The argument 'size' is invalid. Received -1"
+   ]
+  ]
+ ],
+ "inspect": [
+  [
+   "ReadableStream { locked: false, state: 'readable', supportsBYOB: false }",
+   "[object ReadableStream]"
+  ],
+  [
+   "ReadableStreamDefaultReader {\n  stream: ReadableStream { locked: true, state: 'readable', supportsBYOB: false },\n  readRequests: 0,\n  close: Promise { <pending> }\n}"
+  ],
+  [
+   "ReadableStreamBYOBReader {\n  stream: ReadableStream { locked: true, state: 'readable', supportsBYOB: true },\n  readIntoRequests: 0,\n  close: Promise { <pending> }\n}"
+  ],
+  [
+   "ReadableStreamDefaultController {}"
+  ],
+  [
+   "Object [ReadableStream AsyncIterator] {}"
+  ]
+ ],
+ "shape": [
+  [
+   "ReadableStream",
+   0,
+   [
+    [
+     "cancel",
+     true,
+     0
+    ],
+    [
+     "constructor",
+     false,
+     0
+    ],
+    [
+     "getReader",
+     true,
+     0
+    ],
+    [
+     "locked",
+     true,
+     null
+    ],
+    [
+     "pipeThrough",
+     true,
+     1
+    ],
+    [
+     "pipeTo",
+     true,
+     1
+    ],
+    [
+     "tee",
+     true,
+     0
+    ],
+    [
+     "values",
+     true,
+     0
+    ]
+   ],
+   "ReadableStream"
+  ],
+  [
+   "ReadableStreamDefaultReader",
+   1,
+   [
+    [
+     "cancel",
+     true,
+     0
+    ],
+    [
+     "closed",
+     true,
+     null
+    ],
+    [
+     "constructor",
+     false,
+     1
+    ],
+    [
+     "read",
+     true,
+     0
+    ],
+    [
+     "releaseLock",
+     true,
+     0
+    ]
+   ],
+   "ReadableStreamDefaultReader"
+  ],
+  [
+   "ReadableStreamBYOBReader",
+   1,
+   [
+    [
+     "cancel",
+     true,
+     0
+    ],
+    [
+     "closed",
+     true,
+     null
+    ],
+    [
+     "constructor",
+     false,
+     1
+    ],
+    [
+     "read",
+     true,
+     1
+    ],
+    [
+     "releaseLock",
+     true,
+     0
+    ]
+   ],
+   "ReadableStreamBYOBReader"
+  ],
+  [
+   "ReadableStreamBYOBRequest",
+   0,
+   [
+    [
+     "constructor",
+     false,
+     0
+    ],
+    [
+     "respond",
+     true,
+     1
+    ],
+    [
+     "respondWithNewView",
+     true,
+     1
+    ],
+    [
+     "view",
+     true,
+     null
+    ]
+   ],
+   "ReadableStreamBYOBRequest"
+  ],
+  [
+   "ReadableByteStreamController",
+   0,
+   [
+    [
+     "byobRequest",
+     true,
+     null
+    ],
+    [
+     "close",
+     true,
+     0
+    ],
+    [
+     "constructor",
+     false,
+     0
+    ],
+    [
+     "desiredSize",
+     true,
+     null
+    ],
+    [
+     "enqueue",
+     true,
+     1
+    ],
+    [
+     "error",
+     true,
+     0
+    ]
+   ],
+   "ReadableByteStreamController"
+  ],
+  [
+   "ReadableStreamDefaultController",
+   0,
+   [
+    [
+     "close",
+     true,
+     0
+    ],
+    [
+     "constructor",
+     false,
+     0
+    ],
+    [
+     "desiredSize",
+     true,
+     null
+    ],
+    [
+     "enqueue",
+     true,
+     0
+    ],
+    [
+     "error",
+     true,
+     0
+    ]
+   ],
+   "ReadableStreamDefaultController"
+  ],
+  [
+   "ByteLengthQueuingStrategy",
+   1,
+   [
+    [
+     "constructor",
+     false,
+     1
+    ],
+    [
+     "highWaterMark",
+     true,
+     null
+    ],
+    [
+     "size",
+     true,
+     null
+    ]
+   ],
+   "ByteLengthQueuingStrategy"
+  ],
+  [
+   "CountQueuingStrategy",
+   1,
+   [
+    [
+     "constructor",
+     false,
+     1
+    ],
+    [
+     "highWaterMark",
+     true,
+     null
+    ],
+    [
+     "size",
+     true,
+     null
+    ]
+   ],
+   "CountQueuingStrategy"
+  ],
+  [
+   true
+  ]
+ ],
+ "manyChunks": [
+  [
+   12497500
+  ]
+ ]
+}

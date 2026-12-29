@@ -114,6 +114,22 @@ const lazyGlobals = [
   ['AbortController', 'internal/abort_controller', 'AbortController'],
   ['AbortSignal', 'internal/abort_controller', 'AbortSignal'],
   ['structuredClone', 'internal/structured_clone', 'structuredClone'],
+  // js-node-webstreams.
+  ['ReadableStream', 'internal/webstreams/readablestream', 'ReadableStream'],
+  ['ReadableStreamDefaultReader', 'internal/webstreams/readablestream',
+    'ReadableStreamDefaultReader'],
+  ['ReadableStreamBYOBReader', 'internal/webstreams/readablestream',
+    'ReadableStreamBYOBReader'],
+  ['ReadableStreamBYOBRequest', 'internal/webstreams/readablestream',
+    'ReadableStreamBYOBRequest'],
+  ['ReadableByteStreamController', 'internal/webstreams/readablestream',
+    'ReadableByteStreamController'],
+  ['ReadableStreamDefaultController', 'internal/webstreams/readablestream',
+    'ReadableStreamDefaultController'],
+  ['ByteLengthQueuingStrategy', 'internal/webstreams/queuingstrategies',
+    'ByteLengthQueuingStrategy'],
+  ['CountQueuingStrategy', 'internal/webstreams/queuingstrategies',
+    'CountQueuingStrategy'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {
