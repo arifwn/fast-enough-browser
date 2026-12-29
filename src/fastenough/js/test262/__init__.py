@@ -5,6 +5,7 @@ It reads a checkout of test262 (``tools/fetch_test262.py`` makes one at
 and compares the results with a file of expected failures grouped by cause.
 Only ``js.api`` is used, so every engine runs the same way; the engine is the
 :class:`Executor` (:class:`ApiExecutor` for a ``js.api`` engine).
+:class:`ApiExecutor` does one harness helper itself (:mod:`.natives`).
 
 A test flagged ``module`` is compiled as a module whose URL is its path in
 the checkout. What a module or a script's ``import()`` asks for is loaded from
@@ -36,6 +37,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+from . import natives
 
 __all__ = [
     "OUTCOMES",
@@ -335,12 +338,20 @@ class ApiExecutor:
 
     Each execution has a new agent with a step budget of ``steps`` and a
     wall-clock limit of ``seconds`` (``agent.interrupt()`` from a timer).
+    Unless ``original_harness``, ``buildString`` of ``regExpUtils.js`` is
+    replaced by a host function (:mod:`.natives`).
     """
 
     def __init__(
-        self, engine: Any, *, steps: int | None = 20_000_000, seconds: float = 120.0
+        self,
+        engine: Any,
+        *,
+        steps: int | None = 20_000_000,
+        seconds: float = 120.0,
+        original_harness: bool = False,
     ) -> None:
         self.engine = engine
+        self.original_harness = original_harness
         self.steps = steps
         self.seconds = seconds
 
@@ -363,6 +374,7 @@ class ApiExecutor:
             for script in scripts:
                 if not script.module:
                     realm.evaluate_script(script.source, url=script.url)
+                    self._replace_helpers(realm, script)
                 else:
                     modules.run(script, execution)
             if is_async:
@@ -383,6 +395,14 @@ class ApiExecutor:
         finally:
             timer.cancel()
         return execution
+
+    def _replace_helpers(self, realm: Any, script: Script) -> None:
+        if script.url != natives.REGEXP_UTILS or self.original_harness:
+            return
+        if natives.is_known_build_string(script.source):
+            natives.install_build_string(realm)
+        else:
+            natives.warn_unknown()
 
 
 class _ModuleLoader:

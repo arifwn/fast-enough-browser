@@ -7,11 +7,13 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import contextlib
+import functools
 import multiprocessing
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from . import (
@@ -24,6 +26,7 @@ from . import (
     parse_test,
     run_test,
 )
+from .natives import REGEXP_UTILS, is_known_build_string, warn_unknown
 from .times import TIMES_FILE, plan_chunks, read_times, write_times
 
 __all__ = ["main"]
@@ -50,9 +53,38 @@ def _settle_process(memory: int | None, tz: str) -> None:
             import resource
         except ImportError:  # not on Windows
             return
+        # Only the soft limit, so that a run in the caller's process can
+        # give the old one back.
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
         limit = memory << 30
-        if resource.getrlimit(resource.RLIMIT_AS)[0] != limit:
-            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        if hard != resource.RLIM_INFINITY:
+            limit = min(limit, hard)
+        if soft != limit:
+            resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+
+
+def _offer_to_the_oom_killer() -> None:
+    """A pool worker's start: if the machine runs out of memory, Linux is to
+    stop a test worker before the user's own programs.
+    """
+    try:
+        Path("/proc/self/oom_score_adj").write_text("1000")
+    except OSError:  # no such file outside Linux
+        pass
+
+
+@contextlib.contextmanager
+def _address_space_restored() -> Iterator[None]:
+    try:
+        import resource
+    except ImportError:
+        yield
+        return
+    old = resource.getrlimit(resource.RLIMIT_AS)
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, old)
 
 
 def _run_chunk(
@@ -63,17 +95,26 @@ def _run_chunk(
     seconds: float,
     memory: int | None = None,
     tz: str = "host",
+    original_harness: bool = False,
 ) -> tuple[list[Result], dict[str, float]]:
     """The results of *paths*, and the seconds each of them took."""
     from fastenough.js.api.engine import get_engine
 
     _settle_process(memory, tz)
-    executor = ApiExecutor(get_engine(engine), steps=steps, seconds=seconds)
+    executor = ApiExecutor(
+        get_engine(engine),
+        steps=steps,
+        seconds=seconds,
+        original_harness=original_harness,
+    )
     results: list[Result] = []
     times: dict[str, float] = {}
     for path in paths:
         started = time.perf_counter()
-        results.extend(run_test(Path(root), path, executor))
+        try:
+            results.extend(run_test(Path(root), path, executor))
+        except MemoryError:  # outside the engine, which reports its own
+            results.extend(_failed(Path(root), path, "out of memory"))
         times[path] = time.perf_counter() - started
     return results, times
 
@@ -83,17 +124,25 @@ def _results(
 ) -> list[Result]:
     """Run *chunks* in order; each file's seconds go into *times* as it ends."""
     root = str(args.test262)
-    run = (args.engine, args.steps, args.seconds, args.memory, args.tz)
+    run = (
+        args.engine,
+        args.steps,
+        args.seconds,
+        args.memory,
+        args.tz,
+        args.original_harness,
+    )
     results: list[Result] = []
     total = sum(map(len, chunks))
     done = 0
     if args.jobs == 1:
-        for chunk in chunks:
-            chunk_results, chunk_times = _run_chunk(root, chunk, *run)
-            results.extend(chunk_results)
-            times.update(chunk_times)
-            done += len(chunk)
-            _progress(done, total)
+        with _address_space_restored():
+            for chunk in chunks:
+                chunk_results, chunk_times = _run_chunk(root, chunk, *run)
+                results.extend(chunk_results)
+                times.update(chunk_times)
+                done += len(chunk)
+                _progress(done, total)
         return results
     # A worker that dies (a crash in C, the out-of-memory killer) breaks the
     # whole pool and fails every task not finished. Those files are run again
@@ -101,7 +150,12 @@ def _results(
     # found and counted as failing.
     unfinished: list[str] = []
     context = multiprocessing.get_context("forkserver")
-    with concurrent.futures.ProcessPoolExecutor(args.jobs, mp_context=context) as pool:
+    new_pool = functools.partial(
+        concurrent.futures.ProcessPoolExecutor,
+        mp_context=context,
+        initializer=_offer_to_the_oom_killer,
+    )
+    with new_pool(args.jobs) as pool:
         futures = {pool.submit(_run_chunk, root, c, *run): c for c in chunks}
         for future in concurrent.futures.as_completed(futures):
             try:
@@ -113,7 +167,7 @@ def _results(
             times.update(chunk_times)
             done += len(futures[future])
             _progress(done, total)
-    pool = concurrent.futures.ProcessPoolExecutor(1, mp_context=context)
+    pool = new_pool(1)
     try:
         for path in sorted(unfinished):
             try:
@@ -122,7 +176,7 @@ def _results(
             except concurrent.futures.process.BrokenProcessPool:
                 results.extend(_died(args.test262, path))
                 pool.shutdown()
-                pool = concurrent.futures.ProcessPoolExecutor(1, mp_context=context)
+                pool = new_pool(1)
             else:
                 results.extend(chunk_results)
                 times.update(chunk_times)
@@ -135,8 +189,11 @@ def _results(
 
 def _died(root: Path, path: str) -> list[Result]:
     """The results of a test whose worker process died while running it."""
+    return _failed(root, path, "the worker process died")
+
+
+def _failed(root: Path, path: str, message: str) -> list[Result]:
     test = parse_test(path, (root / path).read_text(encoding="utf-8"))
-    message = "the worker process died"
     return [Result(path, scenario, "fail", message) for scenario in test.scenarios()]
 
 
@@ -152,6 +209,18 @@ def _save_times(path: Path, engine: str, times: dict[str, float]) -> None:
         write_times(path, engine, times)
     except OSError as error:  # a read-only checkout: the results still count
         print(f"the times were not saved: {error}", file=sys.stderr)
+
+
+def _check_harness(args: argparse.Namespace) -> None:
+    """Warn once here, not in every worker, about a ``regExpUtils.js`` whose
+    ``buildString`` cannot be replaced.
+    """
+    path = args.test262 / REGEXP_UTILS
+    if args.original_harness or not path.is_file():
+        return
+    if not is_known_build_string(path.read_bytes().decode("utf-8")):
+        warn_unknown()
+        args.original_harness = True
 
 
 def _print_slowest(times: dict[str, float], count: int) -> None:
@@ -180,13 +249,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--memory",
         type=int,
-        default=4,
+        default=1,
         help="address space limit of each worker in GiB (0: none; POSIX only)",
     )
     parser.add_argument(
         "--tz",
         default="UTC",
         help="the local time zone of the workers, or 'host' to keep this one",
+    )
+    parser.add_argument(
+        "--original-harness",
+        action="store_true",
+        help="run the harness as shipped (default: buildString is done in Python)",
     )
     parser.add_argument("--expected", type=Path, default=DEFAULT_EXPECTED)
     parser.add_argument(
@@ -204,6 +278,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     started = time.monotonic()
     paths = list(find_tests(args.test262, args.paths))
+    _check_harness(args)
     times_file = args.test262 / TIMES_FILE
     chunks = plan_chunks(paths, read_times(times_file, args.engine), args.jobs)
     times: dict[str, float] = {}
