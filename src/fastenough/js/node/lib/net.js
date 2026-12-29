@@ -13,14 +13,16 @@ const {
 } = require('internal/net/errors');
 const { isIP, isIPv4, isIPv6 } = require('internal/net/ip');
 const {
-  timerDuration, validateFunction, validateNumber, validatePort,
-  validateString,
+  timerDuration, validateBoolean, validateFunction, validateNumber,
+  validatePort, validateString,
 } = require('internal/net/validate');
 const { validateAbortSignal } = require('internal/validators');
 const binding = internalBinding('tcp');
+const timedOut = binding.status('ETIMEDOUT');
 
 const {
-  Array, Boolean, Number, Object, Promise, Reflect, Symbol, Error,
+  AggregateError, Array, Boolean, Math, Number, Object, Promise, Reflect,
+  Symbol, Error,
 } = globalThis;
 
 const kTimeout = Symbol('kTimeout');
@@ -35,6 +37,18 @@ const kPeerName = Symbol('kPeerName');
 const kSockName = Symbol('kSockName');
 const kQueued = Symbol('kQueued');
 const kNormalized = Symbol('normalizedArgs');
+const kAttempt = Symbol('kAttempt');
+
+let defaultAutoSelectFamily = true;
+let defaultAttemptTimeout = 250;
+
+function validateAttemptTimeout(value, name) {
+  validateNumber(value, name);
+  if (!Number.isInteger(value)) {
+    throw new codes.ERR_OUT_OF_RANGE(name, 'an integer', value);
+  }
+  if (value < 1) throw new codes.ERR_OUT_OF_RANGE(name, '>= 1', value);
+}
 
 // The socket's end of the binding.
 class Handle {
@@ -108,6 +122,7 @@ function Socket(options) {
   this._server = null;
   this.server = null;
   this[kTimeout] = null;
+  this[kAttempt] = null;
   this[kRef] = true;
   this[kWrite] = null;
   this[kBytesRead] = 0;
@@ -239,9 +254,10 @@ Socket.prototype.connect = function connect(...args) {
   if (callback !== null) this.once('connect', callback);
   this._unrefTimer();
   this.connecting = true;
+  if (path) validateString(path, 'options.path');
+  // Made before any lookup, so that `close` says whether it failed.
+  if (!this._handle) this._handle = new Handle(this);
   if (path) {
-    validateString(path, 'options.path');
-    this._handle = new Handle(this);
     connectPipe(this, path);
   } else {
     lookupAndConnect(this, options);
@@ -258,7 +274,7 @@ function connectPipe(socket, path) {
 function lookupAndConnect(socket, options) {
   const { localAddress, localPort } = options;
   const host = options.host || 'localhost';
-  let port = options.port;
+  let { port, autoSelectFamily, autoSelectFamilyAttemptTimeout } = options;
   if (localAddress && !isIP(localAddress)) {
     throw new codes.ERR_INVALID_IP_ADDRESS(localAddress);
   }
@@ -271,22 +287,176 @@ function lookupAndConnect(socket, options) {
     validatePort(port);
   }
   port |= 0;
+  if (autoSelectFamily != null) {
+    validateBoolean(autoSelectFamily, 'options.autoSelectFamily');
+  } else {
+    autoSelectFamily = defaultAutoSelectFamily;
+  }
+  if (autoSelectFamilyAttemptTimeout != null) {
+    validateAttemptTimeout(autoSelectFamilyAttemptTimeout,
+                           'options.autoSelectFamilyAttemptTimeout');
+    autoSelectFamilyAttemptTimeout =
+      Math.max(autoSelectFamilyAttemptTimeout, 10);
+  } else {
+    autoSelectFamilyAttemptTimeout = defaultAttemptTimeout;
+  }
   socket._host = host;
-  const family = isIP(host);
-  if (family) {
-    internalConnect(socket, host, port, family, localAddress, localPort);
+  const literal = isIP(host);
+  if (literal) {
+    internalConnect(socket, host, port, literal, localAddress, localPort);
     return;
   }
   validateString(host, 'options.host');
-  if (host === 'localhost') {
-    nextTick(() => {
-      if (socket.connecting) {
-        internalConnect(socket, '127.0.0.1', port, 4, localAddress, localPort);
-      }
+  if (options.lookup !== undefined) {
+    validateFunction(options.lookup, 'options.lookup');
+  }
+  const dns = require('dns');
+  const dnsOptions = {
+    family: options.family,
+    hints: options.hints || 0,
+  };
+  const anyFamily = dnsOptions.family !== 4 && dnsOptions.family !== 6;
+  if (anyFamily && dnsOptions.hints === 0) dnsOptions.hints = dns.ADDRCONFIG;
+  const lookup = options.lookup || dns.lookup;
+  if (anyFamily && !localAddress && autoSelectFamily) {
+    dnsOptions.all = true;
+    lookup(host, dnsOptions, (error, addresses) => {
+      connectToSome(socket, host, port, options, error, addresses,
+                    autoSelectFamilyAttemptTimeout);
     });
     return;
   }
-  throw new codes.ERR_NOT_SUPPORTED_YET('Connecting by host name');
+  lookup(host, dnsOptions, (error, address, family) => {
+    socket.emit('lookup', error, address, family, host);
+    // A listener, or an earlier `destroy`, ended it.
+    if (!socket.connecting) return;
+    const bad = error || addressError(address, family, host, port);
+    if (bad) {
+      nextTick(destroyConnecting, socket, bad);
+    } else {
+      socket._unrefTimer();
+      internalConnect(socket, address, port, family === 4 ? 4 : 6,
+                      localAddress, localPort);
+    }
+  });
+}
+
+// What is wrong with what a lookup gave, if anything.
+function addressError(address, family, host, port) {
+  if (!isIP(address)) return new codes.ERR_INVALID_IP_ADDRESS(address);
+  if (family !== 4 && family !== 6 && family !== 'IPv4' && family !== 'IPv6') {
+    return new codes.ERR_INVALID_ADDRESS_FAMILY(family, host, port);
+  }
+  return null;
+}
+
+function destroyConnecting(socket, error) {
+  if (socket.connecting) socket.destroy(error);
+}
+
+// Several addresses (`autoSelectFamily`): the two families take turns,
+// starting with the family of the first, and each has a time to connect.
+function connectToSome(socket, host, port, options, error, addresses,
+                       timeout) {
+  if (!socket.connecting) return;
+  if (error) {
+    socket.emit('lookup', error, undefined, undefined, host);
+    nextTick(destroyConnecting, socket, error);
+    return;
+  }
+  const families = { 4: [], 6: [] };
+  let first = 0;
+  let bad = null;
+  for (const { address, family } of addresses) {
+    socket.emit('lookup', error, address, family, host);
+    if (!socket.connecting) return;
+    const wrong = addressError(address, family, host, port);
+    if (wrong) {
+      bad ??= wrong;
+      continue;
+    }
+    const number = family === 4 || family === 'IPv4' ? 4 : 6;
+    first ||= number;
+    families[number].push({ address, family: number });
+  }
+  if (first === 0) {
+    bad ??= new codes.ERR_INVALID_IP_ADDRESS(undefined);
+    nextTick(destroyConnecting, socket, bad);
+    return;
+  }
+  const one = families[first];
+  const other = families[first === 4 ? 6 : 4];
+  const turns = [];
+  for (let i = 0; i < one.length || i < other.length; i++) {
+    if (i < one.length) turns.push(one[i]);
+    if (i < other.length) turns.push(other[i]);
+  }
+  socket._unrefTimer();
+  if (turns.length === 1) {
+    internalConnect(socket, turns[0].address, port, turns[0].family,
+                    undefined, options.localPort);
+    return;
+  }
+  socket.autoSelectFamilyAttemptedAddresses = [];
+  attempt({
+    socket, turns, port, timeout, localPort: options.localPort,
+    next: 0, errors: [],
+  });
+}
+
+// The next address of `connectToSome`.
+function attempt(context) {
+  const { socket, turns, port, localPort, errors } = context;
+  clearTimeout(socket[kAttempt]);
+  if (!socket.connecting) return;
+  if (context.next === turns.length) {
+    if (errors.length === 1) {
+      socket.destroy(errors[0]);
+    } else {
+      const all = new AggregateError(errors);
+      all.code = errors[0].code;
+      socket.destroy(all);
+    }
+    return;
+  }
+  if (context.next > 0) {
+    binding.close(socket._handle.id);
+    socket._handle = new Handle(socket);
+  }
+  const { address, family } = turns[context.next++];
+  const last = context.next === turns.length;
+  const { id } = socket._handle;
+  const failed = (error) => {
+    errors.push(error);
+    socket.emit('connectionAttemptFailed', address, port, family, error);
+    attempt(context);
+  };
+  socket._connected = (status) => {
+    clearTimeout(socket[kAttempt]);
+    if (status < 0) {
+      failed(hostPortException(status, 'connect', address, port));
+    } else {
+      afterConnect(socket, status, address, port);
+    }
+  };
+  socket.autoSelectFamilyAttemptedAddresses.push(`${address}:${port}`);
+  socket.emit('connectionAttempt', address, port, family);
+  if (!socket.connecting) return;
+  let status = 0;
+  if (localPort) {
+    status = binding.bind(id, family, family === 4 ? '0.0.0.0' : '::',
+                          localPort);
+  }
+  if (status === 0) status = binding.connect(id, family, address, port);
+  if (status < 0) {
+    failed(hostPortException(status, 'connect', address, port));
+  } else if (!last) {
+    socket[kAttempt] = setTimeout(() => {
+      socket.emit('connectionAttemptTimeout', address, port, family);
+      errors.push(hostPortException(timedOut, 'connect', address, port));
+      attempt(context);
+    }, context.timeout);
+  }
 }
 
 // One attempt at one address.
@@ -442,6 +612,7 @@ function emitClose(socket, hadError) {
 Socket.prototype._destroy = function _destroy(error, callback) {
   this.connecting = false;
   clearTimeout(this[kTimeout]);
+  clearTimeout(this[kAttempt]);
   const handle = this._handle;
   if (handle) {
     if (this.resetting) binding.reset(handle.id);
@@ -719,14 +890,11 @@ function lookupAndListen(server, port, host, backlog, ipv6Only) {
     if (id !== server._listeningId || server._handle) return;
     setupListen(server, address, port, family, backlog, ipv6Only);
   };
-  const family = isIP(host);
-  if (family) {
-    nextTick(listen, host, family);
-  } else if (host === 'localhost') {
-    nextTick(listen, '127.0.0.1', 4);
-  } else {
-    throw new codes.ERR_NOT_SUPPORTED_YET('Listening on a host name');
-  }
+  // As Node, through a lookup even for an address.
+  require('dns').lookup(host, (error, address, family) => {
+    if (error) server.emit('error', error);
+    else listen(address, address ? family : 4);
+  });
 }
 
 // `family` is 4, 6, or 0 for a Unix socket; no address is every address.
@@ -913,6 +1081,16 @@ module.exports = {
   connect: createConnection,
   createConnection,
   createServer,
+  getDefaultAutoSelectFamily: () => defaultAutoSelectFamily,
+  setDefaultAutoSelectFamily(value) {
+    validateBoolean(value, 'value');
+    defaultAutoSelectFamily = value;
+  },
+  getDefaultAutoSelectFamilyAttemptTimeout: () => defaultAttemptTimeout,
+  setDefaultAutoSelectFamilyAttemptTimeout(value) {
+    validateAttemptTimeout(value, 'value');
+    defaultAttemptTimeout = Math.max(value, 10);
+  },
   isIP,
   isIPv4,
   isIPv6,

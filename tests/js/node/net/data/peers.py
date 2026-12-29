@@ -61,7 +61,7 @@ def _split(conn: socket.socket, state: dict) -> None:
     euro = "€".encode()
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.sendall(b"a" + euro[:1])
-    time.sleep(0.2)
+    conn.recv(1)
     conn.sendall(euro[1:] + b"b")
 
 

@@ -17,7 +17,7 @@ HERE = Path(__file__).parent
 
 def main() -> None:
     peers = runpy.run_path(str(HERE / "peers.py"))["peers"]
-    for kind in sys.argv[1:] or ["client", "server"]:
+    for kind in sys.argv[1:] or ["client", "server", "dns"]:
         record(peers, kind)
 
 

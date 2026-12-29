@@ -469,6 +469,9 @@ def create(runtime: Runtime) -> js.Object:
     def error_name(status: Any) -> str:
         return errno_codes.errorcode.get(-int(status), "UNKNOWN")
 
+    def status_of(code: Any) -> float:
+        return float(-getattr(errno_codes, str(code)))
+
     def error_text(status: Any) -> str:
         code = error_name(status)
         found = _MESSAGES.get(code) or _SOCKET_MESSAGES.get(code)
@@ -495,6 +498,7 @@ def create(runtime: Runtime) -> js.Object:
         (name, "name"),
         (error_name, "errorName"),
         (error_text, "errorText"),
+        (status_of, "status"),
     ):
         binding.set(js_name, realm.host_function(function, js_name, 0))
     return binding
