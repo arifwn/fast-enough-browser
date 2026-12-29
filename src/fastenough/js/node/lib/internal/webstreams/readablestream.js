@@ -7,9 +7,9 @@
 // reaction or a loop, never by one read calling the next.
 'use strict';
 
-const { codes } = require('internal/errors');
 const { inspect } = require('internal/util/inspect');
 const {
+  codes,
   AsyncIteratorPrototype,
   ObjectCreate,
   ObjectDefineProperty,
@@ -560,7 +560,8 @@ function checkDefaultController(value) {
 class ReadableStreamDefaultController {
   constructor(token = undefined) {
     if (token !== kConstruct) throw illegalConstructor();
-    this[kController] = { byte: false };
+    // No prototype: a program may give Object.prototype setters.
+    this[kController] = { __proto__: null, byte: false };
   }
 
   get desiredSize() {
@@ -778,7 +779,7 @@ function checkByteController(value) {
 class ReadableByteStreamController {
   constructor(token = undefined) {
     if (token !== kConstruct) throw illegalConstructor();
-    this[kController] = { byte: true };
+    this[kController] = { __proto__: null, byte: true };
   }
 
   get byobRequest() {
@@ -1702,7 +1703,9 @@ function iteratorNext(data) {
       reject(error);
     },
   });
-  return promise;
+  // One job later, as WebIDL's iterator does: a pull that the chunk set off
+  // has started when the program sees the result.
+  return promiseThen(promise, (result) => result);
 }
 
 function iteratorReturn(data, value) {

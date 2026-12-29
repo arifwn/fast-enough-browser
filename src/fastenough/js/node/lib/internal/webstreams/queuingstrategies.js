@@ -2,8 +2,8 @@
 // (`internal/webstreams/queuingstrategies`).
 'use strict';
 
-const { codes } = require('internal/errors');
 const {
+  codes,
   customInspect,
   defineInterface,
   inspectAs,

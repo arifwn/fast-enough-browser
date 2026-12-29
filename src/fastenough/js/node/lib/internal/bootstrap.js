@@ -130,6 +130,20 @@ const lazyGlobals = [
     'ByteLengthQueuingStrategy'],
   ['CountQueuingStrategy', 'internal/webstreams/queuingstrategies',
     'CountQueuingStrategy'],
+  ['WritableStream', 'internal/webstreams/writablestream',
+    'WritableStream'],
+  ['WritableStreamDefaultWriter', 'internal/webstreams/writablestream',
+    'WritableStreamDefaultWriter'],
+  ['WritableStreamDefaultController', 'internal/webstreams/writablestream',
+    'WritableStreamDefaultController'],
+  ['TransformStream', 'internal/webstreams/transformstream',
+    'TransformStream'],
+  ['TransformStreamDefaultController', 'internal/webstreams/transformstream',
+    'TransformStreamDefaultController'],
+  ['TextEncoderStream', 'internal/webstreams/encoding',
+    'TextEncoderStream'],
+  ['TextDecoderStream', 'internal/webstreams/encoding',
+    'TextDecoderStream'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {

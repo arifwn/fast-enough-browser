@@ -2,7 +2,7 @@
 // helpers, the queue, WebIDL argument conversion, errors and inspect.
 'use strict';
 
-const { codes } = require('internal/errors');
+const errors = require('internal/errors');
 const { inspect } = require('internal/util/inspect');
 
 const PromiseCtor = Promise;
@@ -29,6 +29,33 @@ const toStringTag = Symbol.toStringTag;
 const kConstruct = Symbol('kConstruct');
 
 function noop() {}
+
+// The codes these files throw. A program sees TypeError or RangeError as the
+// `constructor` of Node's errors (WPT asks for that); internal/errors gives
+// the subclass, so it is set here on each error.
+function withBase(Class, Base) {
+  return function (...args) {
+    const error = new Class(...args);
+    Object.defineProperty(error, 'constructor', {
+      configurable: true, writable: true, enumerable: false, value: Base,
+    });
+    return error;
+  };
+}
+
+const codes = {
+  __proto__: null,
+};
+for (const name of [
+  'ERR_ARG_NOT_ITERABLE', 'ERR_ILLEGAL_CONSTRUCTOR', 'ERR_INVALID_ARG_TYPE',
+  'ERR_INVALID_ARG_VALUE', 'ERR_INVALID_STATE', 'ERR_INVALID_THIS',
+  'ERR_MISSING_OPTION',
+]) {
+  codes[name] = withBase(errors.codes[name], TypeError);
+}
+codes.ERR_INVALID_ARG_VALUE.RangeError = withBase(
+  errors.codes.ERR_INVALID_ARG_VALUE.RangeError, RangeError);
+codes.ERR_OUT_OF_RANGE = withBase(errors.codes.ERR_OUT_OF_RANGE, RangeError);
 
 // "A promise resolved with value": always a new promise, one job later for
 // a thenable, as WebIDL does it (Promise.resolve would hand a promise back).
@@ -216,9 +243,11 @@ function inspectAs(object, fields, depth, options) {
 // interface.
 function defineInterface(Class, name, members) {
   const prototype = Class.prototype;
-  ObjectDefineProperty(prototype, toStringTag, {
-    configurable: true, value: name,
-  });
+  if (name !== undefined) {
+    ObjectDefineProperty(prototype, toStringTag, {
+      configurable: true, value: name,
+    });
+  }
   for (const member of members) {
     ObjectDefineProperty(prototype, member, { enumerable: true });
   }
@@ -234,6 +263,7 @@ module.exports = {
   Queue,
   RangeErrorCtor,
   TypeErrorCtor,
+  codes,
   customInspect,
   defineInterface,
   dequeueValue,
