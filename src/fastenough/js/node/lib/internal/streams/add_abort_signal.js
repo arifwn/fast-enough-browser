@@ -2,24 +2,10 @@
 'use strict';
 
 const { codes } = require('internal/errors');
+const { validateAbortSignal } = require('internal/validators');
 const eos = require('internal/streams/end_of_stream');
 const { AbortError, isNodeStream } = require('internal/streams/utils');
 
-function validateAbortSignal(signal, name) {
-  const AbortSig = globalThis.AbortSignal;
-  if (typeof AbortSig === 'function') {
-    if (!(signal instanceof AbortSig)) {
-      throw new codes.ERR_INVALID_ARG_TYPE(name, 'AbortSignal', signal);
-    }
-  } else if (
-    signal === null ||
-    typeof signal !== 'object' ||
-    typeof signal.aborted !== 'boolean' ||
-    typeof signal.addEventListener !== 'function'
-  ) {
-    throw new codes.ERR_INVALID_ARG_TYPE(name, 'AbortSignal', signal);
-  }
-}
 
 function addAbortSignalNoValidate(signal, stream) {
   if (typeof signal !== 'object' || !('aborted' in signal)) {

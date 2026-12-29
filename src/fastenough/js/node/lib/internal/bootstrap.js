@@ -107,6 +107,7 @@ const lazyGlobals = [
   ['URL', 'internal/url', 'URL'],
   ['URLSearchParams', 'internal/url', 'URLSearchParams'],
   ['DOMException', 'internal/web/dom_exception', 'DOMException'],
+  ['QuotaExceededError', 'internal/web/dom_exception', 'QuotaExceededError'],
   ['Event', 'internal/event_target', 'Event'],
   ['CustomEvent', 'internal/event_target', 'CustomEvent'],
   ['EventTarget', 'internal/event_target', 'EventTarget'],
@@ -134,5 +135,11 @@ for (const [name, builtin, key] of lazyGlobals) {
     },
   });
 }
+
+// Node's `global`, a plain alias of globalThis (packages and browser shims
+// of `process` read it).
+Object.defineProperty(globalThis, 'global', {
+  configurable: true, enumerable: true, writable: true, value: globalThis,
+});
 
 return { requireBuiltin, builtinName, isBuiltin, builtinModules, prefixOnly };

@@ -161,6 +161,10 @@ function randomUUID(options) {
 
 // The DOMException Node throws; js.node has no DOMException global yet.
 function domException(message, name, code) {
+  if (name === 'QuotaExceededError') {
+    const { QuotaExceededError } = require('internal/web/dom_exception');
+    return new QuotaExceededError(message);
+  }
   const Global = globalThis.DOMException;
   if (typeof Global === 'function') return new Global(message, name);
   const constructorName =

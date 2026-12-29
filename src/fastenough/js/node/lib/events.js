@@ -2,6 +2,7 @@
 'use strict';
 
 const { codes } = require('internal/errors');
+const { validateAbortSignal } = require('internal/validators');
 
 const { apply: ReflectApply, ownKeys: ReflectOwnKeys } = Reflect;
 const {
@@ -432,29 +433,13 @@ function isEventEmitter(emitter) {
   );
 }
 
-function validateAbortSignal(signal) {
-  if (signal === undefined) return;
-  const AbortSig = globalThis.AbortSignal;
-  if (typeof AbortSig === 'function') {
-    if (!(signal instanceof AbortSig)) {
-      throw new codes.ERR_INVALID_ARG_TYPE('options.signal', 'AbortSignal', signal);
-    }
-  } else if (
-    signal === null ||
-    typeof signal !== 'object' ||
-    typeof signal.aborted !== 'boolean' ||
-    typeof signal.addEventListener !== 'function'
-  ) {
-    throw new codes.ERR_INVALID_ARG_TYPE('options.signal', 'AbortSignal', signal);
-  }
-}
 
 async function once(emitter, name, options = undefined) {
   if (options !== undefined && (options === null || typeof options !== 'object')) {
     throw new codes.ERR_INVALID_ARG_TYPE('options', 'object', options);
   }
   const signal = options ? options.signal : undefined;
-  validateAbortSignal(signal);
+  validateAbortSignal(signal, 'options.signal');
 
   const eventTarget = !isEventEmitter(emitter) && isEventTarget(emitter);
   if (!eventTarget && !isEventEmitter(emitter)) {
@@ -580,7 +565,119 @@ function setMaxListeners(n = defaultMaxListeners, ...eventTargets) {
   }
 }
 
+// events.on: an async iterator over an event, as Node's. `highWaterMark`
+// and `lowWaterMark` (pausing a stream source) are not supported.
+const AsyncIteratorPrototype = ObjectGetPrototypeOf(
+  ObjectGetPrototypeOf(async function* () {}).prototype);
+
+function on(emitter, event, options = undefined) {
+  if (options !== undefined && (options === null || typeof options !== 'object')) {
+    throw new codes.ERR_INVALID_ARG_TYPE('options', 'object', options);
+  }
+  const signal = options ? options.signal : undefined;
+  validateAbortSignal(signal, 'options.signal');
+  if (signal && signal.aborted) {
+    throw new AbortError(undefined, { cause: signal.reason });
+  }
+  const closeEvents = options && options.close !== undefined ? options.close : [];
+  const eventTarget = !isEventEmitter(emitter) && isEventTarget(emitter);
+  if (!eventTarget && !isEventEmitter(emitter)) {
+    throw new codes.ERR_INVALID_ARG_TYPE('emitter', 'EventEmitter', emitter);
+  }
+
+  const unconsumedEvents = [];
+  const unconsumedPromises = [];
+  let error = null;
+  let finished = false;
+  const listeners = [];
+
+  function listen(name, handler) {
+    if (eventTarget) emitter.addEventListener(name, handler);
+    else emitter.on(name, handler);
+    ReflectApply(arrayPush, listeners, [[name, handler]]);
+  }
+
+  function removeAll() {
+    for (let i = 0; i < listeners.length; i++) {
+      const [name, handler] = listeners[i];
+      if (eventTarget) emitter.removeEventListener(name, handler);
+      else emitter.removeListener(name, handler);
+    }
+    listeners.length = 0;
+    if (signal) signal.removeEventListener('abort', abortListener);
+  }
+
+  function result(value, done) {
+    return { value, done };
+  }
+
+  function closeHandler() {
+    removeAll();
+    finished = true;
+    const done = result(undefined, true);
+    while (unconsumedPromises.length > 0) ReflectApply(arrayShift, unconsumedPromises, []).resolve(done);
+    return PromiseCtor.resolve(done);
+  }
+
+  function errorHandler(err) {
+    if (unconsumedPromises.length === 0) error = err;
+    else ReflectApply(arrayShift, unconsumedPromises, []).reject(err);
+    closeHandler();
+  }
+
+  function eventHandler(...args) {
+    if (finished) return;
+    if (unconsumedPromises.length > 0) {
+      ReflectApply(arrayShift, unconsumedPromises, []).resolve(result(args, false));
+    } else {
+      ReflectApply(arrayPush, unconsumedEvents, [args]);
+    }
+  }
+
+  function abortListener() {
+    errorHandler(new AbortError(undefined, { cause: signal.reason }));
+  }
+
+  const iterator = {
+    __proto__: AsyncIteratorPrototype,
+    next() {
+      if (unconsumedEvents.length > 0) {
+        return PromiseCtor.resolve(
+          result(ReflectApply(arrayShift, unconsumedEvents, []), false));
+      }
+      if (error) {
+        const rejected = PromiseCtor.reject(error);
+        error = null;
+        return rejected;
+      }
+      if (finished) return closeHandler();
+      return new PromiseCtor((resolve, reject) => {
+        ReflectApply(arrayPush, unconsumedPromises, [{ resolve, reject }]);
+      });
+    },
+    return() {
+      return closeHandler();
+    },
+    throw(err) {
+      if (!(err instanceof Error)) {
+        throw new codes.ERR_INVALID_ARG_TYPE('EventEmitter.AsyncIterator', 'Error', err);
+      }
+      errorHandler(err);
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+  };
+
+  listen(event, eventHandler);
+  if (event !== 'error' && !eventTarget) listen('error', errorHandler);
+  for (let i = 0; i < closeEvents.length; i++) listen(closeEvents[i], closeHandler);
+  if (signal) signal.addEventListener('abort', abortListener, { once: true });
+  return iterator;
+}
+
 EventEmitter.once = once;
+EventEmitter.on = on;
 EventEmitter.listenerCount = listenerCount;
 EventEmitter.getEventListeners = getEventListeners;
 EventEmitter.getMaxListeners = getMaxListeners;

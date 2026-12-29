@@ -117,4 +117,40 @@ for (let i = 0; i < LEGACY_CODE_CONSTANTS.length; i++) {
   ObjectDefineProperty(DOMException.prototype, constName, desc);
 }
 
-module.exports = { DOMException };
+// WebIDL's QuotaExceededError, which Node 26 has as a global: a
+// DOMException named QuotaExceededError with `quota` and `requested`
+// (null unless given).
+const quotaMap = new WeakMapCtor();
+
+class QuotaExceededError extends DOMException {
+  constructor(message = '', options = undefined) {
+    super(message, 'QuotaExceededError');
+    const quota = options == null || options.quota === undefined
+      ? null : +options.quota;
+    const requested = options == null || options.requested === undefined
+      ? null : +options.requested;
+    weakMapSet(quotaMap, this, { quota, requested });
+    captureStackTrace(this, QuotaExceededError);
+  }
+
+  get quota() {
+    const state = weakMapGet(quotaMap, this);
+    if (state === undefined) throw new codes.ERR_INVALID_THIS('QuotaExceededError');
+    return state.quota;
+  }
+
+  get requested() {
+    const state = weakMapGet(quotaMap, this);
+    if (state === undefined) throw new codes.ERR_INVALID_THIS('QuotaExceededError');
+    return state.requested;
+  }
+}
+
+for (const prop of ['quota', 'requested']) {
+  ObjectDefineProperty(QuotaExceededError.prototype, prop, {
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+module.exports = { DOMException, QuotaExceededError };

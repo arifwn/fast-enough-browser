@@ -2,6 +2,7 @@
 'use strict';
 
 const { codes } = require('internal/errors');
+const { validateAbortSignal } = require('internal/validators');
 const { nextTick } = require('process');
 const {
   AbortError,
@@ -21,22 +22,6 @@ const {
 
 const { Symbol } = globalThis;
 
-function validateAbortSignal(signal, name) {
-  if (signal === undefined) return;
-  const AbortSig = globalThis.AbortSignal;
-  if (typeof AbortSig === 'function') {
-    if (!(signal instanceof AbortSig)) {
-      throw new codes.ERR_INVALID_ARG_TYPE(name, 'AbortSignal', signal);
-    }
-  } else if (
-    signal === null ||
-    typeof signal !== 'object' ||
-    typeof signal.aborted !== 'boolean' ||
-    typeof signal.addEventListener !== 'function'
-  ) {
-    throw new codes.ERR_INVALID_ARG_TYPE(name, 'AbortSignal', signal);
-  }
-}
 
 function isRequest(stream) {
   return stream.setHeader && typeof stream.abort === 'function';
