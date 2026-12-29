@@ -1,0 +1,310 @@
+{
+  "escapeCases": [
+    {
+      "ok": ""
+    },
+    {
+      "ok": "hello%20world!~*()'-_."
+    },
+    {
+      "ok": "a%2Bb%3Dc%26d%23e%3Ff%2Fg%3Ah%40i"
+    },
+    {
+      "ok": "caf%C3%A9%20%E2%82%AC%20%F0%9F%98%80"
+    },
+    {
+      "ok": "123"
+    },
+    {
+      "ok": "true"
+    },
+    {
+      "ok": "false"
+    },
+    {
+      "ok": "null"
+    },
+    {
+      "ok": "undefined"
+    },
+    {
+      "ok": "custom"
+    }
+  ],
+  "escapeLoneSurrogate": {
+    "err": true,
+    "name": "URIError",
+    "code": "ERR_INVALID_URI",
+    "message": "URI malformed"
+  },
+  "escapeSymbol": {
+    "err": true,
+    "name": "TypeError",
+    "code": null,
+    "message": "Cannot convert a Symbol value to a string"
+  },
+  "unescapeCases": [
+    {
+      "ok": ""
+    },
+    {
+      "ok": "hello world+foo+bar"
+    },
+    {
+      "ok": "hello world+foo+bar"
+    },
+    {
+      "ok": "中文"
+    },
+    {
+      "ok": "�%A"
+    },
+    {
+      "ok": "�%A b"
+    },
+    {
+      "ok": "%ZZ%1%a%"
+    },
+    {
+      "ok": "%2"
+    },
+    {
+      "ok": " "
+    }
+  ],
+  "unescapeBufferCases": [
+    [
+      97,
+      32,
+      98,
+      32,
+      37,
+      37,
+      90,
+      90
+    ],
+    [
+      97,
+      43,
+      98,
+      32,
+      37,
+      37,
+      90,
+      90
+    ],
+    [
+      37
+    ],
+    [
+      37,
+      50
+    ],
+    [
+      32
+    ],
+    [
+      228,
+      184,
+      173
+    ]
+  ],
+  "unescapeBufferArray": [
+    65,
+    43,
+    37,
+    50,
+    48,
+    66
+  ],
+  "unescapeBufferTyped": [
+    97,
+    37,
+    50,
+    48,
+    98
+  ],
+  "unescapeBufferErr": {
+    "err": true,
+    "name": "TypeError",
+    "code": "ERR_INVALID_ARG_TYPE",
+    "message": "The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (123)"
+  },
+  "parseCases": [
+    {
+      "nullProto": true,
+      "data": {}
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": [
+          "1",
+          "3"
+        ],
+        "b": "2"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "b=c",
+        "d": ""
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "": "",
+        "b": "2"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "": [
+          "1",
+          ""
+        ]
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {}
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "__proto__": "1",
+        "toString": "2",
+        "hasOwnProperty": "3",
+        "constructor": "4"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a b": "c d"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2",
+        "c": "3"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2",
+        "c": "3"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2",
+        "c": "3"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2",
+        "c": "3"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "a": "1",
+        "b": "2",
+        "c": "3"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {}
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "[a%20b]": "[c%20d]"
+      }
+    },
+    {
+      "nullProto": true,
+      "data": {
+        "x": "�%A"
+      }
+    }
+  ],
+  "parseDefaultLimit": 1000,
+  "stringifyCases": [
+    {
+      "ok": "a=1&b=2&b=x&c=true&d=&e=&f=&g=&h=10"
+    },
+    {
+      "ok": "b=1"
+    },
+    {
+      "ok": "a=hello%20world&b=c%2Bd"
+    },
+    {
+      "ok": "a="
+    },
+    {
+      "ok": "a:1;b:2;b:3"
+    },
+    {
+      "ok": "A=1&B=2"
+    },
+    {
+      "ok": ""
+    },
+    {
+      "ok": ""
+    },
+    {
+      "ok": ""
+    }
+  ],
+  "aliases": {
+    "encodeEq": true,
+    "decodeEq": true
+  }
+}

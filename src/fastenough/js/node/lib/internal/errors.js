@@ -226,4 +226,18 @@ E('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor', TypeError);
 E('ERR_INCOMPATIBLE_OPTION_PAIR',
   'Option "%s" cannot be used in combination with option "%s"', TypeError);
 
+// js-node-web.
+E('ERR_MISSING_ARGS', (...args) => {
+  if (args.length === 1) return `The "${args[0]}" argument must be specified`;
+  if (args.length === 2) {
+    return `The "${args[0]}" and "${args[1]}" arguments must be specified`;
+  }
+  const head = args.slice(0, -1).map((a) => `"${a}"`).join(', ');
+  return `The ${head}, and "${args[args.length - 1]}" arguments must be specified`;
+}, TypeError);
+E('ERR_INVALID_TUPLE',
+  'Each query pair must be an iterable [name, value] tuple', TypeError);
+E('ERR_INVALID_URI', 'URI malformed', URIError);
+E('ERR_ARG_NOT_ITERABLE', '%s must be iterable', TypeError);
+
 module.exports = { codes, E, describeReceived };
