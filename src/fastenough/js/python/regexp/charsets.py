@@ -46,11 +46,16 @@ _ASCII_WORD = frozenset(
 SetResult = tuple[CharSet, frozenset[tuple[int, ...]]]
 _NONE: frozenset[tuple[int, ...]] = frozenset()
 
+#: The most answers one :class:`CharTest` remembers. A compiled pattern is
+#: cached, and a subject can hold 1.1 million different characters.
+MEMO_LIMIT = 8192
+
 
 class CharTest(dict):
     """Whether a character (a one-character ``str``) matches: ``test[c]``.
 
-    Answers are computed once per character and remembered.
+    The answers for the first :data:`MEMO_LIMIT` characters asked about are
+    remembered; others are computed each time.
     """
 
     __slots__ = ("compute",)
@@ -60,7 +65,9 @@ class CharTest(dict):
         self.compute = compute
 
     def __missing__(self, char: str) -> bool:
-        value = self[char] = self.compute(char)
+        value = self.compute(char)
+        if len(self) < MEMO_LIMIT:
+            self[char] = value
         return value
 
 

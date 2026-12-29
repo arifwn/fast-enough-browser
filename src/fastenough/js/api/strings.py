@@ -17,6 +17,9 @@ __all__ = ["from_code_units", "to_code_units"]
 
 _ASTRAL = re.compile("[\U00010000-\U0010ffff]")
 _PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+# ``sub`` keeps every replacement and the text between them until it is done,
+# so a long string is converted in pieces.
+_CHUNK = 1 << 16
 
 
 def _split(match: re.Match[str]) -> str:
@@ -33,7 +36,10 @@ def to_code_units(text: str) -> str:
     """Return ``text`` as an engine string (astral characters as pairs)."""
     if text.isascii():
         return text
-    return _ASTRAL.sub(_split, text)
+    if len(text) <= _CHUNK:
+        return _ASTRAL.sub(_split, text)
+    starts = range(0, len(text), _CHUNK)
+    return "".join([_ASTRAL.sub(_split, text[i : i + _CHUNK]) for i in starts])
 
 
 def from_code_units(units: str) -> str:

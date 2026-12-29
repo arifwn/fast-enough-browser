@@ -151,3 +151,20 @@ def test_deeply_nested_pattern_matches() -> None:
 def test_long_sequences() -> None:
     assert compile_pattern("(a)" * 3_000, "").match("a" * 3_000, 0).end == 3_000
     assert compile_pattern("x|" * 3_000 + "y", "").exec("zy", 0).start == 1
+
+
+def test_a_cached_pattern_remembers_a_bounded_number_of_characters():
+    """A subject of all of Unicode must not stay in the pattern's memos."""
+    from fastenough.js.python.regexp import charsets
+
+    pattern = compile_pattern(r"^\P{ASCII}+$", "u")
+    subject = to_code_units("".join(map(chr, range(0x10000, 0x18000))))
+    for _ in range(2):
+        assert pattern.match(subject, 0) is not None
+        assert pattern.match(subject + "a", 0) is None
+    memos = [
+        instruction[1]
+        for instruction in pattern._program.code
+        if len(instruction) > 1 and isinstance(instruction[1], charsets.CharTest)
+    ]
+    assert [len(memo) for memo in memos] == [charsets.MEMO_LIMIT]

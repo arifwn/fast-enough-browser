@@ -19,3 +19,10 @@ def test_round_trip(text, units):
     assert to_code_units(text) == units
     assert from_code_units(units) == text
     assert all(ord(c) <= 0xFFFF for c in to_code_units(text))
+
+
+def test_long_text_is_converted_in_pieces():
+    text = "a" + "\U0001f600" * 70_000 + "\ud800" + "b" * 70_000 + "\U00010000"
+    units = to_code_units(text)
+    assert units == "".join(to_code_units(char) for char in text)
+    assert from_code_units(units) == text

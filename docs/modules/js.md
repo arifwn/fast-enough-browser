@@ -543,6 +543,7 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 - Speed: a few million steps a second. A pattern that starts with a repeated class (an email address) is retried at every position, giving characters back one at a time.
 - Memory: the backtracking stack has no limit of its own and grows with the subject (about 300 MB for `(a|b)*c` over a million characters). The step budget bounds it indirectly.
+- A character test (`charsets.CharTest`) remembers its answer for the first 8,192 characters it is asked about and computes the rest each time. Compiled patterns are cached, and without the limit one subject of all of Unicode left over 100 MB behind in each.
 - A required repetition that matches nothing is repeated as written: `(?:a|){9007199254740991}` runs until the budget stops it, where V8 returns at once.
 - Where the text of the specification and browsers differ: `\p{Lu}` is case folded under `vi` like `\p{gc=Lu}`, as V8 does; `\p{sc=Hrkt}` is an empty set, which V8 rejects.
 - Quantifier bounds above 2^53 are all 2^53; which of two bounds is larger is still decided exactly.
