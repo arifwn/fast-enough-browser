@@ -255,14 +255,13 @@ def test_child_process_events_kill_and_timers_run_while_waiting(make_runner):
     assert ["normal-close", 0, None] in data["events"]
 
 
-def test_spawn_and_fork_throw_not_supported_yet(make_runner):
+def test_fork_throws_not_supported_yet(make_runner):
     runner = make_runner()
     rc = runner.run(
         """
         const cp = require('child_process');
         const results = [];
         for (const [name, fn] of [
-          ['spawn', () => cp.spawn('echo', ['hi'])],
           ['fork', () => cp.fork('worker.js')],
         ]) {
           try {
@@ -277,11 +276,6 @@ def test_spawn_and_fork_throw_not_supported_yet(make_runner):
     assert rc == 0
     got = json.loads(runner.out.getvalue())
     assert got == [
-        [
-            "spawn",
-            "ERR_NOT_SUPPORTED_YET",
-            "child_process.spawn() is not supported yet by fastenough.js",
-        ],
         [
             "fork",
             "ERR_NOT_SUPPORTED_YET",

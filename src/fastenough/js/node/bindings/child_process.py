@@ -1,4 +1,4 @@
-"""``internalBinding('child_process')``: synchronous and buffered async subprocesses."""
+"""``internalBinding('child_process')``: synchronous and asynchronous subprocesses."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import itertools
 import os
 import selectors
 import signal as signal_mod
+import socket
 import subprocess
 import sys
 import threading
@@ -15,20 +16,85 @@ from typing import TYPE_CHECKING, Any
 
 import fastenough.js.api as js
 
+from .stream_wrap import write_at_once
+
 if TYPE_CHECKING:
     from fastenough.js.node.runtime import Runtime
 
 __all__ = ["create"]
 
 
-class _ChildState:
-    """Thread-safe state for one running async child process."""
+class _Child:
+    """One asynchronous child that has not been seen to end."""
 
-    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+    def __init__(self, proc: subprocess.Popen[bytes], on_exit: Any) -> None:
         self.proc = proc
-        self.lock = threading.Lock()
-        self.finished = False
-        self.killed_by_user = False
+        self.on_exit = on_exit
+        self.watch: Any = None  # an IoHandle of a pidfd, or a JobHandle
+        self.pidfd = -1
+        #: Inherited streams that are not descriptors: pipe: (stream, watch).
+        self.forwards: dict[int, tuple[Any, Any]] = {}
+
+    def close_watch(self) -> None:
+        if self.pidfd >= 0:
+            self.watch.close()
+            os.close(self.pidfd)
+            self.pidfd = -1
+
+
+def _popen(
+    file: str, argv: list[str], fds: dict[int, int], **options: Any
+) -> subprocess.Popen[bytes]:
+    """``Popen`` with ``fds`` (child's number: ours) as the child's
+    descriptors; ``file`` is searched for as ``argv[0]`` would be.
+
+    ``Popen`` places only 0, 1 and 2. Higher ones are put there by a
+    ``preexec_fn`` that only calls ``dup2``, from copies numbered out of the
+    way, with every number below them taken so that the pipe ``Popen``
+    reports a failed ``exec`` through cannot land on one.
+    """
+    targets = sorted(number for number in fds if number >= 3)
+    if not targets:
+        return subprocess.Popen(
+            argv,
+            executable=file,
+            stdin=fds.get(0),
+            stdout=fds.get(1),
+            stderr=fds.get(2),
+            **options,
+        )
+    import fcntl
+
+    temporary: list[int] = []
+    try:
+        lowest = max(100, targets[-1] + 1)
+        copies = []
+        for number in targets:
+            copy = fcntl.fcntl(fds[number], fcntl.F_DUPFD_CLOEXEC, lowest)
+            temporary.append(copy)
+            copies.append((copy, number))
+        while True:
+            temporary.append(os.open(os.devnull, os.O_RDONLY))
+            if temporary[-1] > targets[-1]:
+                break
+
+        def place() -> None:
+            for copy, number in copies:
+                os.dup2(copy, number)
+
+        return subprocess.Popen(
+            argv,
+            executable=file,
+            stdin=fds.get(0),
+            stdout=fds.get(1),
+            stderr=fds.get(2),
+            pass_fds=targets,
+            preexec_fn=place,  # noqa: PLW1509 (see the docstring)
+            **options,
+        )
+    finally:
+        for fd in temporary:
+            os.close(fd)
 
 
 def _signal_number(raw: Any) -> int | None:
@@ -338,7 +404,6 @@ def create(runtime: Runtime) -> js.Object:
     binding: Any = realm.evaluate_script("({})")
 
     next_id = itertools.count(1)
-    active_children: dict[int, tuple[_ChildState, Any]] = {}
 
     def validate_signal(raw: Any) -> float:
         num = _signal_number(raw)
@@ -487,157 +552,200 @@ def create(runtime: Runtime) -> js.Object:
         result.set("stderr", stderr_val)
         return result
 
-    def spawn_buffered(
+    # Asynchronous children (js-node-pipes) ---------------------------------
+
+    children: dict[int, _Child] = {}
+
+    def run_stream(fd: int) -> int | None:
+        stream = (runtime.stdin, runtime.stdout, runtime.stderr)[fd]
+        try:
+            return int(stream.fileno())
+        except (AttributeError, OSError, ValueError):
+            return None
+
+    def forward(child: _Child) -> None:
+        """Write what an inherited stream without a descriptor was sent."""
+        for fd, entry in list(child.forwards.items()):
+            stream, watch = entry
+            while True:
+                try:
+                    data = os.read(fd, 65536)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    data = b""
+                if not data:
+                    del child.forwards[fd]
+                    watch.close()
+                    os.close(fd)
+                    break
+                _write_inherited(stream, data)
+
+    def exited(handle: int, returncode: int) -> None:
+        child = children.pop(handle)
+        child.close_watch()
+        forward(child)
+        if returncode >= 0:
+            realm.call(child.on_exit, None, float(returncode), js.Null)
+        else:
+            realm.call(child.on_exit, None, js.Null, _signal_name(-returncode))
+
+    def watch_exit(handle: int, child: _Child) -> None:
+        proc = child.proc
+        try:
+            pidfd = os.pidfd_open(proc.pid)
+        except (AttributeError, OSError):
+            job = loop.start_job(lambda result, _error: exited(handle, result))
+            child.watch = job
+            threading.Thread(
+                target=lambda: job.complete(proc.wait()),
+                name="child-process-waiter",
+                daemon=True,
+            ).start()
+            return
+        child.pidfd = pidfd
+        child.watch = loop.add_io(
+            pidfd, selectors.EVENT_READ, lambda _mask: exited(handle, proc.wait())
+        )
+
+    def spawn(
         file: Any,
-        raw_args: Any,
+        raw_argv: Any,
         cwd: Any,
         raw_env: Any,
-        shell: Any,
-        timeout: Any,
-        max_buffer: Any,
-        kill_sig: Any,
-        on_done: Any,
+        raw_stdio: Any,
+        detached: Any,
+        uid: Any,
+        gid: Any,
+        on_exit: Any,
     ) -> js.Object:
-        file_s = str(file)
-        args = _extract_str_list(raw_args)
-        work_cwd = (
-            os.path.join(runtime.cwd, str(cwd))
-            if cwd is not None and cwd is not js.Undefined and cwd is not js.Null
-            else runtime.cwd
-        )
+        """Start a child. ``stdio`` entries are ``"pipe"``, ``"ignore"``,
+        ``"ipc"`` or a descriptor of this process (0, 1 and 2: the program's
+        streams). The result has ``handle``, ``pid`` and ``fds`` (this end of
+        each pipe, else -1), and ``errno`` and ``code`` if nothing started.
+        """
+        write_at_once(runtime)
+        argv = _extract_str_list(raw_argv)
         env = _extract_env(runtime, raw_env)
-        shell_val: bool | str = str(shell) if isinstance(shell, str) else bool(shell)
-        timeout_ms = (
-            float(timeout)
-            if timeout is not None
-            and timeout is not js.Undefined
-            and timeout is not js.Null
-            else None
+        work_cwd = (
+            os.path.join(runtime.cwd, str(cwd)) if isinstance(cwd, str) else runtime.cwd
         )
-        max_buf = (
-            float(max_buffer)
-            if max_buffer is not None
-            and max_buffer is not js.Undefined
-            and max_buffer is not js.Null
-            else None
-        )
-        sig_num = int(kill_sig)
-        cmd_args = _build_command(file_s, args, shell_val)
-
-        ret = realm.evaluate_script("({})")
+        specs = [raw_stdio.get(str(i)) for i in range(int(raw_stdio.get("length")))]
+        mine = [-1] * len(specs)
+        theirs: dict[int, int] = {}  # child's number: descriptor to give it
+        close_after: list[int] = []
+        forwards: list[tuple[int, Any]] = []
+        devnull = None
+        result = realm.evaluate_script("({})")
         try:
-            proc = subprocess.Popen(
-                cmd_args,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+            for index, spec in enumerate(specs):
+                if spec in ("pipe", "ipc"):
+                    if index >= 3 or spec == "ipc":  # both ways
+                        pair = socket.socketpair()
+                        ends = pair[0].detach(), pair[1].detach()
+                        mine[index], theirs[index] = ends
+                    elif index == 0:
+                        theirs[index], mine[index] = os.pipe()
+                    else:
+                        mine[index], theirs[index] = os.pipe()
+                    close_after.append(theirs[index])
+                    if spec == "ipc":
+                        env["NODE_CHANNEL_FD"] = str(index)
+                        env["NODE_CHANNEL_SERIALIZATION_MODE"] = "json"
+                    continue
+                if spec == "ignore":
+                    if index < 3:
+                        theirs[index] = subprocess.DEVNULL
+                    continue
+                number = int(spec)
+                if number in (0, 1, 2):
+                    real = run_stream(number)
+                    if real is None:
+                        if number == 0:
+                            if devnull is None:
+                                devnull = os.open(os.devnull, os.O_RDWR)
+                                close_after.append(devnull)
+                            real = devnull
+                        else:
+                            read, real = os.pipe()
+                            close_after.append(real)
+                            stream = runtime.stdout if number == 1 else runtime.stderr
+                            forwards.append((read, stream))
+                    else:
+                        # As libuv: a child expects its streams to block.
+                        os.set_blocking(real, True)
+                    number = real
+                else:
+                    os.set_blocking(number, True)
+                theirs[index] = number
+            proc = _popen(
+                str(file),
+                argv,
+                theirs,
                 cwd=work_cwd,
                 env=env,
+                start_new_session=detached is True,
+                user=int(uid) if isinstance(uid, float) else None,
+                group=int(gid) if isinstance(gid, float) else None,
             )
-        except OSError as err:
-            eno = err.errno or errno_mod.ENOENT
-
-            def on_spawn_error(_res: Any, _err: BaseException | None) -> None:
-                err_obj = _spawn_error_object(
-                    realm, eno, f"spawn {file_s}", file_s, args
-                )
-                realm.call(
-                    on_done,
-                    None,
-                    err_obj,
-                    float(-eno),
-                    js.Null,
-                    realm.create_array_buffer(b""),
-                    realm.create_array_buffer(b""),
-                    False,
-                    js.Null,
-                    False,
-                )
-
-            job = loop.start_job(on_spawn_error)
-            job.complete(None, None)
-            ret.set("handleId", 0.0)
-            ret.set("pid", js.Undefined)
-            return ret
-
-        handle_id = next(next_id)
-        state = _ChildState(proc)
-
-        def on_complete(result: Any, _err: BaseException | None) -> None:
-            active_children.pop(handle_id, None)
-            rc, out_b, err_b, timed_out, maxbuf_which = result
-            if rc >= 0:
-                status_val: Any = float(rc)
-                sig_val: Any = js.Null
-            else:
-                status_val = js.Null
-                sig_val = _signal_name(-rc)
-            realm.call(
-                on_done,
-                None,
-                js.Null,
-                status_val,
-                sig_val,
-                realm.create_array_buffer(out_b),
-                realm.create_array_buffer(err_b),
-                timed_out,
-                maxbuf_which if maxbuf_which is not None else js.Null,
-                state.killed_by_user,
+        except (OSError, subprocess.SubprocessError) as error:
+            number = getattr(error, "errno", None) or errno_mod.EINVAL
+            result.set("errno", float(-number))
+            result.set("code", errno_mod.errorcode.get(number, "UNKNOWN"))
+            proc = None
+        finally:
+            for fd in close_after:
+                os.close(fd)
+        fds = realm.evaluate_script("[]")
+        push = fds.get("push")
+        for fd in mine:
+            realm.call(push, fds, float(fd))
+        result.set("fds", fds)
+        if proc is None:
+            for fd, _ in forwards:
+                os.close(fd)
+            return result
+        handle = next(next_id)
+        child = children[handle] = _Child(proc, on_exit)
+        for fd, stream in forwards:
+            os.set_blocking(fd, False)
+            watch = loop.add_io(
+                fd, selectors.EVENT_READ, lambda _m, c=child: forward(c)
             )
+            child.forwards[fd] = (stream, watch)
+        watch_exit(handle, child)
+        result.set("handle", float(handle))
+        result.set("pid", float(proc.pid))
+        return result
 
-        job = loop.start_job(on_complete)
-        active_children[handle_id] = (state, job)
+    def kill_process(handle: Any, raw_sig: Any) -> float:
+        """0, or the negative errno."""
+        child = children.get(int(handle))
+        if child is None or child.proc.returncode is not None:
+            return float(-errno_mod.ESRCH)
+        try:
+            os.kill(child.proc.pid, int(raw_sig))
+        except OSError as error:
+            return float(-(error.errno or errno_mod.EINVAL))
+        return 0.0
 
-        def waiter() -> None:
-            res = _communicate_with_limits(
-                proc,
-                None,
-                timeout_ms,
-                max_buf,
-                sig_num,
-                combined_limit=False,
-            )
-            with state.lock:
-                state.finished = True
-            job.complete(res, None)
-
-        threading.Thread(
-            target=waiter, name="child-process-waiter", daemon=True
-        ).start()
-        ret.set("handleId", float(handle_id))
-        ret.set("pid", float(proc.pid))
-        return ret
-
-    def kill_process(handle_id: Any, raw_sig: Any) -> bool:
-        entry = active_children.get(int(handle_id))
-        if entry is None:
-            return False
-        state, _ = entry
-        sig_num = int(raw_sig)
-        with state.lock:
-            if state.finished:
-                return False
-            try:
-                state.proc.send_signal(sig_num)
-            except OSError:
-                return False
-            state.killed_by_user = True
-            return True
-
-    def set_ref(handle_id: Any, ref: Any) -> None:
-        entry = active_children.get(int(handle_id))
-        if entry is None:
+    def set_ref(handle: Any, ref: Any) -> None:
+        child = children.get(int(handle))
+        if child is None:
             return
-        _, job = entry
         if ref:
-            job.ref()
+            child.watch.ref()
         else:
-            job.unref()
+            child.watch.unref()
+
+    def close_fd(fd: Any) -> None:
+        os.close(int(fd))
 
     for name, fn, arity in (
         ("validateSignal", validate_signal, 1),
         ("spawnSync", spawn_sync, 10),
-        ("spawnBuffered", spawn_buffered, 9),
+        ("spawn", spawn, 9),
+        ("closeFd", close_fd, 1),
         ("killProcess", kill_process, 2),
         ("setRef", set_ref, 2),
     ):

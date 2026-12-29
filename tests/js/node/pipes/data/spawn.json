@@ -1,0 +1,122 @@
+{
+  "cat": {
+    "stdout": "flushed\n\"hello world !\" 0 null 13 13\n",
+    "stderr": "",
+    "status": 0
+  },
+  "pipe_into_a_file": {
+    "stdout": "\"one\\ntwo\\n\"\n",
+    "stderr": "",
+    "status": 0
+  },
+  "large_output_with_backpressure": {
+    "stdout": "8388608 0\n",
+    "stderr": "",
+    "status": 0
+  },
+  "large_input_to_a_slow_reader": {
+    "stdout": "false\n8388608\n",
+    "stderr": "",
+    "status": 0
+  },
+  "pipeline_between_children": {
+    "stdout": "a\nb\n",
+    "stderr": "",
+    "status": 0
+  },
+  "inherit_and_ignore": {
+    "stdout": "before\nout\n[ null, null, null, [ null, null, null ] ]\nignored 0 [ null, null, null ]\nby number\nafter\n",
+    "stderr": "err\n",
+    "status": 0
+  },
+  "extra_pipes": {
+    "stdout": "0 got through three ok 5\n",
+    "stderr": "",
+    "status": 0
+  },
+  "an_open_file_as_a_descriptor": {
+    "stdout": "\"to-the-file\\nalso\\n\" null\n",
+    "stderr": "",
+    "status": 0
+  },
+  "killed": {
+    "stdout": "false number true true true\nexit null SIGTERM null SIGTERM true false\n",
+    "stderr": "",
+    "status": 0
+  },
+  "kill_signals": {
+    "stdout": "ERR_UNKNOWN_SIGNAL Unknown signal: SIGNOPE\nnull SIGKILL\n",
+    "stderr": "",
+    "status": 0
+  },
+  "exit_codes": {
+    "stdout": "42 null\n",
+    "stderr": "",
+    "status": 0
+  },
+  "missing_command": {
+    "stdout": "undefined null object\nspawn no-such-command-x ENOENT ENOENT -2 spawn no-such-command-x no-such-command-x [ 'a', 'b' ]\nclose -2 -2 false\n",
+    "stderr": "",
+    "status": 0
+  },
+  "thrown_errors": {
+    "stdout": "TypeError ERR_INVALID_ARG_TYPE The \"file\" argument must be of type string. Received type number (1)\nTypeError ERR_INVALID_ARG_VALUE The argument 'file' cannot be empty. Received ''\nTypeError ERR_INVALID_ARG_TYPE The \"args\" argument must be of type object. Received type number (5)\nTypeError ERR_INVALID_ARG_TYPE The \"options\" argument must be of type object. Received type number (5)\nTypeError ERR_INVALID_ARG_VALUE The argument 'stdio' is invalid. Received 'x'\nTypeError ERR_INVALID_SYNC_FORK_INPUT Asynchronous forks do not support Buffer, TypedArray, DataView or string input: 'x'\nError ERR_IPC_ONE_PIPE Child process can have only one IPC pipe\nError EPERM spawn EPERM\nTypeError ERR_INVALID_ARG_TYPE The \"options.cwd\" property must be of type string or an instance of Buffer or URL. Received type number (5)\nTypeError ERR_INVALID_ARG_TYPE The \"options.shell\" property must be one of type boolean or string. Received type number (5)\nRangeError ERR_OUT_OF_RANGE The value of \"timeout\" is out of range. It must be >= 0 && <= 9007199254740991. Received -1\nTypeError ERR_UNKNOWN_SIGNAL Unknown signal: x\nTypeError ERR_INVALID_ARG_TYPE The \"options.detached\" property must be of type boolean. Received type number (1)\nTypeError ERR_INVALID_ARG_TYPE The \"options.signal\" property must be an instance of AbortSignal. Received an instance of Object\n",
+    "stderr": "",
+    "status": 0
+  },
+  "shell_and_argv0": {
+    "stdout": "/bin/sh [ '/bin/sh', '-c', 'echo $((6 * 7)) \"$0\"' ]\n42 /bin/sh\n\n[ 'other-name', '-c', 'echo $0' ]\nother-name\n\n",
+    "stderr": "",
+    "status": 0
+  },
+  "cwd_and_env": {
+    "stdout": "/\n1--\n",
+    "stderr": "",
+    "status": 0
+  },
+  "timeout": {
+    "stdout": "null SIGKILL true\n",
+    "stderr": "",
+    "status": 0
+  },
+  "abort": {
+    "stdout": "error AbortError ABORT_ERR The operation was aborted AbortError\nexit null SIGTERM\n[ 'spawn', 'why', 'exit' ]\n",
+    "stderr": "",
+    "status": 0
+  },
+  "event_order": {
+    "stdout": "spawn true true 4 true\n",
+    "stderr": "",
+    "status": 0
+  },
+  "close_waits_for_the_streams": {
+    "stdout": "true true close\n",
+    "stderr": "",
+    "status": 0
+  },
+  "unread_output_is_drained": {
+    "stdout": "close 0\n",
+    "stderr": "",
+    "status": 0
+  },
+  "detached_and_unref": {
+    "stdout": "parent exits first true\n",
+    "stderr": "",
+    "status": 0
+  },
+  "ref_again": {
+    "stdout": "seen\n",
+    "stderr": "",
+    "status": 0
+  },
+  "exec_has_streams": {
+    "stdout": "data in\n\"in\" null\n",
+    "stderr": "",
+    "status": 0
+  },
+  "exec_timeout_and_max_buffer": {
+    "stdout": "true SIGTERM null sleep 30\nERR_CHILD_PROCESS_STDIO_MAXBUFFER stdout maxBuffer length exceeded \"0123\"\n",
+    "stderr": "",
+    "status": 0
+  }
+}
