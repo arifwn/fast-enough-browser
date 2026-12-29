@@ -126,7 +126,7 @@ class URLSearchParams {
 
     if (init === undefined) return;
 
-    if (typeof init === 'object' && init !== null) {
+    if ((typeof init === 'object' || typeof init === 'function') && init !== null) {
       const iterMethod = init[SymbolIterator];
       if (iterMethod !== undefined && iterMethod !== null) {
         if (typeof iterMethod !== 'function') {

@@ -239,5 +239,6 @@ E('ERR_INVALID_TUPLE',
   'Each query pair must be an iterable [name, value] tuple', TypeError);
 E('ERR_INVALID_URI', 'URI malformed', URIError);
 E('ERR_ARG_NOT_ITERABLE', '%s must be iterable', TypeError);
+E('ERR_EVENT_RECURSION', 'The event "%s" is already being dispatched');
 
 module.exports = { codes, E, describeReceived };

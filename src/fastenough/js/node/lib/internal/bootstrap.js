@@ -106,6 +106,12 @@ const lazyGlobals = [
   // js-node-web.
   ['URL', 'internal/url', 'URL'],
   ['URLSearchParams', 'internal/url', 'URLSearchParams'],
+  ['DOMException', 'internal/web/dom_exception', 'DOMException'],
+  ['Event', 'internal/event_target', 'Event'],
+  ['CustomEvent', 'internal/event_target', 'CustomEvent'],
+  ['EventTarget', 'internal/event_target', 'EventTarget'],
+  ['AbortController', 'internal/abort_controller', 'AbortController'],
+  ['AbortSignal', 'internal/abort_controller', 'AbortSignal'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {
