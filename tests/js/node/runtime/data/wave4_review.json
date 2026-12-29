@@ -1,0 +1,62 @@
+[
+ {
+  "code": "Error.prepareStackTrace = (e, s) => s.length; console.log([typeof new Error(\"y\").stack])",
+  "status": 0,
+  "stdout": "[ 'number' ]\n",
+  "stderr": ""
+ },
+ {
+  "code": "Error.prepareStackTrace = () => 42; throw new Error(\"x\")",
+  "status": 1,
+  "stdout": "",
+  "stderr": "[eval]:1\nError.prepareStackTrace = () => 42; throw new Error(\"x\")\n                                    ^\n\n[Error: x\n    42]\n\nNode.js v26.15.0\n"
+ },
+ {
+  "code": "Error.prepareStackTrace = () => [1, { a: [2] }]; console.log({ e: new Error(\"n\") })",
+  "status": 0,
+  "stdout": "{\n  e: [Error: n\n      [\n          1,\n          {\n            a: [\n              2\n            ]\n          }\n        ]]\n}\n",
+  "stderr": ""
+ },
+ {
+  "code": "Error.prepareStackTrace = () => { throw new Error(\"inner\") }; throw new Error(\"outer\")",
+  "status": 1,
+  "stdout": "",
+  "stderr": "[eval]:1\nError.prepareStackTrace = () => { throw new Error(\"inner\") }; throw new Error(\"outer\")\n                                                              ^\n\nError: outer\n(Use `node --trace-uncaught ...` to show where the exception was thrown)\n\nNode.js v26.15.0\n"
+ },
+ {
+  "code": "Error.prepareStackTrace = () => { throw new Error(\"inner\") }; try { new Error(\"o\").stack } catch (e) { console.log(\"caught\", e.message) }",
+  "status": 0,
+  "stdout": "caught inner\n",
+  "stderr": ""
+ },
+ {
+  "code": "const e = new Error(\"x\"); Object.defineProperty(e, \"stack\", { get() { throw 1 } }); throw e",
+  "status": 1,
+  "stdout": "",
+  "stderr": "[eval]:1\nconst e = new Error(\"x\"); Object.defineProperty(e, \"stack\", { get() { throw 1 } }); throw e\n                                                                                    ^\n\nError: x\n(Use `node --trace-uncaught ...` to show where the exception was thrown)\n\nNode.js v26.15.0\n"
+ },
+ {
+  "code": "Error.prepareStackTrace = (e, s) => s[0]; const p = Object.getPrototypeOf(new Error(\"x\").stack); console.log(p.constructor.prototype === p, p.constructor.length, require(\"util\").inspect(new Error(\"y\").stack)); try { new p.constructor() } catch (e) { console.log(e.name, e.message) }",
+  "status": 0,
+  "stdout": "true 0 CallSite {}\nError Not supported\n",
+  "stderr": ""
+ },
+ {
+  "code": "const r = []; for (const s of [\"*\", \"a\", \"abcde\", \"a=b=\", \"ab==\", \"ab=\", \"  YQ== \", \"YQ\", \"YQ===\", \"=\", \"Y Q = =\", \"_-\"]) try { r.push(atob(s)) } catch (e) { r.push([e.name, e.code, e.message]) } console.log(JSON.stringify(r))",
+  "status": 0,
+  "stdout": "[[\"InvalidCharacterError\",5,\"Invalid character\"],[\"InvalidCharacterError\",5,\"The string to be decoded is not correctly encoded.\"],[\"InvalidCharacterError\",5,\"The string to be decoded is not correctly encoded.\"],[\"InvalidCharacterError\",5,\"Invalid character\"],\"i\",[\"InvalidCharacterError\",5,\"Invalid character\"],\"a\",\"a\",[\"InvalidCharacterError\",5,\"Invalid character\"],[\"InvalidCharacterError\",5,\"Invalid character\"],\"a\",[\"InvalidCharacterError\",5,\"Invalid character\"]]\n",
+  "stderr": ""
+ },
+ {
+  "code": "const r = []; const q = new QuotaExceededError(\"m\", { quota: 5, requested: 9 }); r.push([Object.getPrototypeOf(QuotaExceededError) === DOMException, q.name, q.code, q.quota, q.requested, Object.prototype.toString.call(q), String(q)]); for (const o of [{ quota: -1 }, { quota: NaN }, { quota: 9, requested: 5 }, { quota: Infinity }, { quota: \"3\" }, { quota: 2, requested: 2 }]) try { const e = new QuotaExceededError(\"m\", o); r.push([e.quota, e.requested]) } catch (e) { r.push([e.name, e.message]) } try { crypto.getRandomValues(new Uint8Array(70000)) } catch (e) { r.push([e.constructor.name, e.code, e instanceof DOMException]) } console.log(JSON.stringify(r))",
+  "status": 0,
+  "stdout": "[[true,\"QuotaExceededError\",22,5,9,\"[object QuotaExceededError]\",\"QuotaExceededError: m\"],[\"RangeError\",\"options.quota must not be negative\"],[\"TypeError\",\"Cannot convert options.quota to a double: the value is NaN\"],[\"RangeError\",\"options.requested must not be less than options.quota\"],[\"TypeError\",\"Cannot convert options.quota to a double: the value is Infinity\"],[3,null],[2,2],[\"QuotaExceededError\",22,true]]\n",
+  "stderr": ""
+ },
+ {
+  "code": "console.log(global === globalThis, JSON.stringify(Object.getOwnPropertyDescriptor(globalThis, \"global\"), (k, v) => k === \"value\" ? \"G\" : v))",
+  "status": 0,
+  "stdout": "true {\"value\":\"G\",\"writable\":true,\"enumerable\":true,\"configurable\":true}\n",
+  "stderr": ""
+ }
+]

@@ -4,6 +4,9 @@
 const EventEmitter = require('events');
 const { Buffer } = require('buffer');
 const { codes } = require('internal/errors');
+const { validateAbortSignal } = require('internal/validators');
+const { abortError } = require('internal/fs/utils');
+const { nextTick } = require('process');
 const binding = internalBinding('child_process');
 const host = internalBinding('host');
 
@@ -327,8 +330,12 @@ function _startBuffered(file, args, options, callback, cmdString, shellDefault) 
   }
   const cwd = options.cwd === undefined ? null : validateString(options.cwd, 'options.cwd');
   const envPairs = normalizeEnv(options.env);
+  const abortSignal = options.signal;
+  validateAbortSignal(abortSignal, 'options.signal');
 
   const child = new ChildProcess();
+  // Once the callback has had an error (an abort), the exit gives it no more.
+  let called = false;
   child.spawnfile = file;
   child.spawnargs = [file, ...args];
 
@@ -342,13 +349,14 @@ function _startBuffered(file, args, options, callback, cmdString, shellDefault) 
     NumberIsFinite(maxBuffer) ? maxBuffer : null,
     killSig,
     (spawnErr, status, signal, stdoutAb, stderrAb, timedOut, maxBufWhich, killedByUser) => {
+      if (abortSignal !== undefined) abortSignal.removeEventListener('abort', onAbort);
       const stdout = decodeOutput(stdoutAb, encoding);
       const stderr = decodeOutput(stderrAb, encoding);
 
       if (spawnErr !== null) {
         spawnErr.cmd = cmdString;
         spawnErr.timedOut = false;
-        if (callback) {
+        if (callback && !called) {
           callback(spawnErr, stdout, stderr);
         } else {
           child.emit('error', spawnErr);
@@ -383,7 +391,7 @@ function _startBuffered(file, args, options, callback, cmdString, shellDefault) 
         err.timedOut = Boolean(timedOut);
       }
 
-      if (callback) {
+      if (callback && !called) {
         callback(err, stdout, stderr);
       }
       child.emit('close', status, signal);
@@ -393,6 +401,24 @@ function _startBuffered(file, args, options, callback, cmdString, shellDefault) 
   child._handleId = started.handleId;
   if (started.pid !== undefined) {
     child.pid = started.pid;
+  }
+
+  // As Node: an abort kills the child, gives the callback an AbortError with
+  // the output so far (none: it is buffered until the exit), then emits
+  // 'error'. An already aborted signal does this on the next tick.
+  function onAbort() {
+    if (!child.kill(killSig)) return;
+    const err = abortError(abortSignal);
+    if (callback && !called) {
+      called = true;
+      const empty = new ArrayBuffer(0);
+      callback(err, decodeOutput(empty, encoding), decodeOutput(empty, encoding));
+    }
+    if (child.listenerCount('error') > 0) child.emit('error', err);
+  }
+  if (abortSignal !== undefined) {
+    if (abortSignal.aborted) nextTick(onAbort);
+    else abortSignal.addEventListener('abort', onAbort, { once: true });
   }
   return child;
 }

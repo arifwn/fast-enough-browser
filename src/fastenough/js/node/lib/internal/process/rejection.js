@@ -4,9 +4,11 @@
 const { apply } = Reflect;
 const toTag = Object.prototype.toString;
 const { defineProperty } = Object;
-const { Error, String } = globalThis;
+// `Error` and `String` come from the loop, taken before the program ran:
+// this module loads only when a rejection is not handled, by which time the
+// program may have replaced the globals.
 
-function reasonText(reason) {
+function reasonText(reason, String) {
   switch (typeof reason) {
     case 'symbol':
       return String(reason);
@@ -30,12 +32,12 @@ function reasonText(reason) {
   }
 }
 
-module.exports = (reason) => {
+module.exports = (reason, Error, String) => {
   const error = new Error(
     'This error originated either by throwing inside of an async function ' +
     'without a catch block, or by rejecting a promise which was not handled ' +
     'with .catch(). The promise rejected with the reason ' +
-    `"${reasonText(reason)}".`);
+    `"${reasonText(reason, String)}".`);
   defineProperty(error, 'name', {
     value: 'UnhandledPromiseRejection', writable: true, configurable: true,
   });

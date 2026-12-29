@@ -786,10 +786,17 @@ function formatPromise(ctx, [state, result], recurseTimes) {
 
 // Errors ----------------------------------------------------------------
 
-function stackString(error) {
+function stackString(error, ctx) {
   try {
     const stack = error.stack;
-    return stack ? `${stack}` : errorToString(error);
+    if (!stack) return errorToString(error);
+    if (typeof stack === 'string') return stack;
+    // A stack that Error.prepareStackTrace made something else: Node shows
+    // the error's text and then the value, one entry a line.
+    // (Node indents its lines by the nesting once more than other values.)
+    const pad = `\n${' '.repeat(4 + (ctx ? ctx.indentationLvl : 0))}`;
+    const shown = replace(inspect(stack, { compact: false }), /\n/g, pad);
+    return `${errorToString(error)}\n    ${shown}`;
   } catch {
     // An error whose text holds itself, say.
     return toTag(error);
@@ -798,7 +805,7 @@ function stackString(error) {
 
 function formatError(error, constructor, tag, ctx, keys) {
   const name = typeof error.name === 'string' ? error.name : 'Error';
-  let stack = stackString(error);
+  let stack = stackString(error, ctx);
   if (!ctx.showHidden && keys.length !== 0) {
     for (const key of ['name', 'message', 'stack']) {
       const index = indexOfArray(keys, key);

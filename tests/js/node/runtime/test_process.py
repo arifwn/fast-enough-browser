@@ -225,15 +225,21 @@ def test_an_unhandled_rejection_listener_that_throws():
 
 
 @pytest.mark.parametrize(
-    "code",
+    ("flag", "code"),
     [
-        "globalThis.Error = 5; Promise.reject(1)",
-        "Promise.reject({ get [Symbol.toStringTag]() { throw 1 } })",
-        "({ [Symbol.for('nodejs.util.inspect.custom')]() { throw new Error('i') } })",
+        ("-p", "globalThis.Error = 5; Promise.reject(1)"),
+        # -e loads the rejection's module only after the globals changed.
+        ("-e", "globalThis.Error = 5; Promise.reject(1)"),
+        ("-e", "globalThis.Error = 5; globalThis.String = 0; Promise.reject(Symbol())"),
+        ("-p", "Promise.reject({ get [Symbol.toStringTag]() { throw 1 } })"),
+        (
+            "-p",
+            "({ [Symbol.for('nodejs.util.inspect.custom')]() { throw new Error('i') } })",
+        ),
     ],
 )
-def test_no_traceback(code):
-    status, _, err = run("-p", code)
+def test_no_traceback(flag, code):
+    status, _, err = run(flag, code)
     assert status == 1
     assert "Traceback" not in err
     assert err.endswith("Node.js v26.15.0\n")

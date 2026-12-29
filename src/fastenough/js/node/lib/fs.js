@@ -691,6 +691,7 @@ const {
   parseReadArgs,
   parseWriteArgs,
   schedule,
+  scheduleAbortable,
   validateCallback,
   validateSymlinkType,
 } = require('internal/fs/utils');
@@ -720,7 +721,7 @@ function readFile(path, options, callback) {
   stringToFlags(opts.flag, O_RDONLY);
   if (typeof path === 'number') validateFd(path);
   else validatePath(path);
-  schedule(() => readFileSync(path, options), callback);
+  scheduleAbortable(() => readFileSync(path, options), options, callback);
 }
 
 function writeFile(file, data, options, callback) {
@@ -737,7 +738,7 @@ function writeFile(file, data, options, callback) {
   _validateFileData(data);
   if (typeof file === 'number') validateFd(file);
   else validatePath(file);
-  schedule(() => writeFileSync(file, data, options), callback);
+  scheduleAbortable(() => writeFileSync(file, data, options), options, callback);
 }
 
 function appendFile(path, data, options, callback) {
@@ -754,7 +755,7 @@ function appendFile(path, data, options, callback) {
   _validateFileData(data);
   if (typeof path === 'number') validateFd(path);
   else validatePath(path);
-  schedule(() => appendFileSync(path, data, options), callback);
+  scheduleAbortable(() => appendFileSync(path, data, options), options, callback);
 }
 
 function exists(path, callback) {

@@ -7,6 +7,7 @@ const {
   parseReadArgs,
   parseWriteArgs,
   runAsync,
+  runAbortable,
   validateSymlinkType,
 } = require('internal/fs/utils');
 
@@ -111,17 +112,17 @@ function open(path, flags = 'r', mode = 0o666) {
 
 function readFile(path, options) {
   if (path instanceof FileHandle) return path.readFile(options);
-  return runAsync(() => fs.readFileSync(path, options));
+  return runAbortable(() => fs.readFileSync(path, options), options);
 }
 
 function writeFile(file, data, options) {
   if (file instanceof FileHandle) return file.writeFile(data, options);
-  return runAsync(() => fs.writeFileSync(file, data, options));
+  return runAbortable(() => fs.writeFileSync(file, data, options), options);
 }
 
 function appendFile(path, data, options) {
   if (path instanceof FileHandle) return path.writeFile(data, options);
-  return runAsync(() => fs.appendFileSync(path, data, options));
+  return runAbortable(() => fs.appendFileSync(path, data, options), options);
 }
 
 function access(path, mode) {

@@ -221,6 +221,11 @@ class EventLoop:
             " apply(tag, value, []) === '[object Error]')"
             "(Error, Reflect.apply, Object.prototype.toString)"
         )
+        self._error_and_string = realm.evaluate_script("[Error, String]")
+        self._error_to_string = realm.evaluate_script(
+            "((apply, text) => value => apply(text, value, []))"
+            "(Reflect.apply, Error.prototype.toString)"
+        )
 
     def _is_error(self, value: Any) -> bool:
         try:
@@ -524,7 +529,8 @@ class EventLoop:
                 continue
             if not self._is_error(reason):
                 maker = self.runtime.require_builtin("internal/process/rejection")
-                reason = realm.call(maker, None, reason)
+                error, string = (self._error_and_string.get(i) for i in (0, 1))
+                reason = realm.call(maker, None, reason, error, string)
             self.uncaught(reason, (), origin="unhandledRejection")
 
     def _call_hook(self, name: str, *args: Any) -> Any:
@@ -573,12 +579,28 @@ class EventLoop:
         stream = self.runtime.stderr
         try:
             lines = self._report_lines(value, frames)
-        except js.ThrownError:  # a getter of the value threw
-            lines = ["Uncaught exception that cannot be shown"]
+        except js.ThrownError:  # a getter of the value threw: as Node,
+            lines = self._fallback_lines(value, frames)  # its toString
         text = "\n".join(lines) + f"\n\nNode.js v{_node_version()}\n"
         self.runtime.stdout.flush()
         stream.write(text.encode("utf-8", "replace").decode("utf-8"))
         stream.flush()
+
+    def _fallback_lines(self, value: Any, frames: Any) -> list[str]:
+        """An error whose ``stack`` or ``inspect`` throws: its place, its
+        ``Error.prototype.toString`` and the hint, as Node writes them.
+        """
+        if not self._is_error(value):
+            return ["Uncaught exception that cannot be shown"]
+        try:
+            text = self.runtime.realm.call(self._error_to_string, None, value)
+        except js.ThrownError:
+            return ["Uncaught exception that cannot be shown"]
+        place = self._locate(None, frames) or []
+        hint = (
+            "(Use `node --trace-uncaught ...` to show where the exception was thrown)"
+        )
+        return [*place, *([""] if place else []), str(text), hint]
 
     def _report_lines(self, value: Any, frames: Any) -> list[str]:
         runtime = self.runtime
@@ -603,7 +625,8 @@ class EventLoop:
         if is_error:
             stack = value.get("stack")
             # Node's own frames are always there; without any, no brackets.
-            bare = not isinstance(stack, str) or "\n    at " not in stack
+            # (A stack Error.prepareStackTrace made another value keeps them.)
+            bare = isinstance(stack, str) and "\n    at " not in stack
             if bare and text.startswith("[") and "]" in text:
                 head, _, tail = text[1:].rpartition("]")
                 text = head + tail

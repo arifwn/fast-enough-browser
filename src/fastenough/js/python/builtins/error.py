@@ -23,7 +23,7 @@ from fastenough.js.python.runtime.error_stack import (
     find_record,
     stack_property,
 )
-from fastenough.js.python.runtime.errors import throw_type_error
+from fastenough.js.python.runtime.errors import throw_error, throw_type_error
 from fastenough.js.python.runtime.functions import (
     active_function,
     arg,
@@ -412,10 +412,15 @@ def _install_callsite_prototype(realm: Any) -> JSObject:
     prototype = JSObject(realm.intrinsics["%Object.prototype%"])
     realm.intrinsics["%CallSite.prototype%"] = prototype
 
+    # As V8's: a constructor whose prototype is the CallSites' (so they
+    # inspect as ``CallSite {}``) and that no script can call.
     def _forbidden(this: Any, args: list[Any], new_target: Any) -> Any:
-        raise throw_type_error("Illegal constructor")
+        raise throw_error("Error", "Not supported")
 
-    ctor = create_builtin_function(_forbidden, 0, "CallSite", realm=realm)
+    ctor = create_builtin_function(
+        _forbidden, 0, "CallSite", realm=realm, constructor=True
+    )
+    ctor.properties["prototype"] = PropertyDescriptor(prototype, False, False, False)
     prototype.define_hidden("constructor", ctor)
 
     def _wrap(name: str, fn: Any) -> None:

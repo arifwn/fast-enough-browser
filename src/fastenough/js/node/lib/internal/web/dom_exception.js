@@ -121,14 +121,34 @@ for (let i = 0; i < LEGACY_CODE_CONSTANTS.length; i++) {
 // DOMException named QuotaExceededError with `quota` and `requested`
 // (null unless given).
 const quotaMap = new WeakMapCtor();
+const RangeErrorCtor = RangeError;
+const TypeErrorCtor = TypeError;
+const NumberIsFinite = Number.isFinite;
+
+// A `quota` or `requested` option: null when absent, else a finite,
+// non-negative double (WebIDL's `double`).
+function quotaOption(options, key) {
+  if (options == null) return null;
+  const raw = options[key];
+  if (raw === undefined) return null;
+  const value = +raw;
+  if (!NumberIsFinite(value)) {
+    throw new TypeErrorCtor(`Cannot convert options.${key} to a double: the value is ${value}`);
+  }
+  if (value < 0) {
+    throw new RangeErrorCtor(`options.${key} must not be negative`);
+  }
+  return value;
+}
 
 class QuotaExceededError extends DOMException {
   constructor(message = '', options = undefined) {
     super(message, 'QuotaExceededError');
-    const quota = options == null || options.quota === undefined
-      ? null : +options.quota;
-    const requested = options == null || options.requested === undefined
-      ? null : +options.requested;
+    const quota = quotaOption(options, 'quota');
+    const requested = quotaOption(options, 'requested');
+    if (quota !== null && requested !== null && requested < quota) {
+      throw new RangeErrorCtor('options.requested must not be less than options.quota');
+    }
     weakMapSet(quotaMap, this, { quota, requested });
     captureStackTrace(this, QuotaExceededError);
   }
@@ -145,6 +165,11 @@ class QuotaExceededError extends DOMException {
     return state.requested;
   }
 }
+
+ObjectDefineProperty(QuotaExceededError.prototype, SymbolToStringTag, {
+  value: 'QuotaExceededError',
+  configurable: true,
+});
 
 for (const prop of ['quota', 'requested']) {
   ObjectDefineProperty(QuotaExceededError.prototype, prop, {

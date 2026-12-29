@@ -159,24 +159,12 @@ function randomUUID(options) {
   return text;
 }
 
-// The DOMException Node throws; js.node has no DOMException global yet.
-function domException(message, name, code) {
-  if (name === 'QuotaExceededError') {
-    const { QuotaExceededError } = require('internal/web/dom_exception');
-    return new QuotaExceededError(message);
-  }
-  const Global = globalThis.DOMException;
-  if (typeof Global === 'function') return new Global(message, name);
-  const constructorName =
-    name === 'QuotaExceededError' ? name : 'DOMException';
-  const holder = { [constructorName]: class extends ErrorCtor {} };
-  const error = new holder[constructorName](message);
-  for (const [key, value] of [['name', name], ['code', code]]) {
-    ObjectDefineProperty(error, key, {
-      value, enumerable: false, writable: true, configurable: true,
-    });
-  }
-  return error;
+// The DOMException Node throws (taken when needed: few programs need it).
+function domException(message, name) {
+  const { DOMException, QuotaExceededError } =
+    require('internal/web/dom_exception');
+  if (name === 'QuotaExceededError') return new QuotaExceededError(message);
+  return new DOMException(message, name);
 }
 
 const integerArrays = Object.create(null);
@@ -196,12 +184,12 @@ function getRandomValues(array) {
   // `typedArrayName` gives undefined for a DataView.
   if (integerArrays[typedArrayName(array)] !== true) {
     throw domException('The data argument must be an integer-type TypedArray',
-                       'TypeMismatchError', 17);
+                       'TypeMismatchError');
   }
   const length = typedArrayByteLength(array);
   if (length > 65536) {
     throw domException('The requested length exceeds 65,536 bytes',
-                       'QuotaExceededError', 22);
+                       'QuotaExceededError');
   }
   binding.randomFill(array, 0, length);
   return array;

@@ -1210,17 +1210,8 @@ Buffer.prototype[kInspectSymbol] = function inspect() {
 // Module functions -----------------------------------------------------
 
 function makeInvalidCharError(message) {
-  const Base = typeof globalThis.DOMException === 'function' ? globalThis.DOMException : Error;
-  const err = new Base(message, 'InvalidCharacterError');
-  if (!(err instanceof Error)) {
-    const fallback = new Error(message);
-    fallback.name = 'InvalidCharacterError';
-    fallback.code = 5;
-    return fallback;
-  }
-  ObjectDefineProperty(err, 'name', { value: 'InvalidCharacterError', configurable: true });
-  ObjectDefineProperty(err, 'code', { value: 5, configurable: true });
-  return err;
+  const { DOMException } = require('internal/web/dom_exception');
+  return new DOMException(message, 'InvalidCharacterError');
 }
 
 function btoa(data) {
@@ -1236,16 +1227,17 @@ function btoa(data) {
   return binding.decode(bytes, 0, bytes.length, 'base64');
 }
 
+// WHATWG forgiving-base64 decode, with Node's order of checks: padding is
+// only allowed to complete a length that is a multiple of four, characters
+// are checked before the length.
 function atob(data) {
   let str = String(data).replace(/[\t\n\f\r ]+/g, '');
+  if (str.length % 4 === 0) str = str.replace(/={1,2}$/, '');
+  if (!/^[A-Za-z0-9+/]*$/.test(str)) {
+    throw makeInvalidCharError('Invalid character');
+  }
   if (str.length % 4 === 1) {
     throw makeInvalidCharError('The string to be decoded is not correctly encoded.');
-  }
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(str)) {
-    throw makeInvalidCharError('Invalid character');
-  }
-  if (str.includes('=') && !/=+$/.test(str)) {
-    throw makeInvalidCharError('Invalid character');
   }
   const ab = binding.encode(str, 'base64');
   return binding.decode(ab, 0, ab.byteLength, 'latin1');

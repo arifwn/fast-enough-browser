@@ -343,7 +343,58 @@ function parseWriteArgs(data, offsetOrPosOrOpts, lengthOrEnc, position, callback
   };
 }
 
+// `options.signal` of readFile, writeFile and appendFile, checked as Node
+// does: an aborted signal rejects before the work starts, and one aborted
+// while it runs rejects when it ends (the work itself is not interrupted).
+let AbortErrorCtor;
+function abortError(signal) {
+  if (AbortErrorCtor === undefined) {
+    ({ AbortError: AbortErrorCtor } = require('internal/streams/utils'));
+  }
+  return new AbortErrorCtor(undefined, { cause: signal.reason });
+}
+
+function optionsSignal(options) {
+  const signal = options !== null && typeof options === 'object'
+    ? options.signal
+    : undefined;
+  require('internal/validators').validateAbortSignal(signal, 'options.signal');
+  return signal;
+}
+
+function runAbortable(work, options) {
+  let signal;
+  try {
+    signal = optionsSignal(options);
+  } catch (err) {
+    return Promise.reject(err);
+  }
+  if (signal === undefined) return runAsync(work);
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return runAsync(work).then((result) => {
+    if (signal.aborted) throw abortError(signal);
+    return result;
+  });
+}
+
+function scheduleAbortable(work, options, cb) {
+  const signal = optionsSignal(options);
+  if (signal === undefined) return schedule(work, cb);
+  if (signal.aborted) {
+    setImmediate(() => cb(abortError(signal)));
+    return undefined;
+  }
+  return schedule(work, (...args) => {
+    if (args[0] == null && signal.aborted) cb(abortError(signal));
+    else ReflectApply(cb, undefined, args);
+  });
+}
+
 module.exports = {
+  abortError,
+  optionsSignal,
+  runAbortable,
+  scheduleAbortable,
   fileClosedError,
   parseReadArgs,
   parseWriteArgs,
