@@ -142,6 +142,16 @@ class ESFunction(FunctionObject):
                     result = yield result
                 return result
             for statement in node.body.body:
+                if type(statement) is nodes.ReturnStatement:
+                    # ``return`` here needs no completion record, nor a
+                    # generator to wrap a call in one.
+                    argument = statement.argument
+                    if argument is None:
+                        return Undefined
+                    result = evaluate(argument, cx)
+                    if type(result) is GeneratorType:
+                        result = yield result
+                    return result
                 result = EVAL[type(statement)](statement, cx)
                 if type(result) is GeneratorType:
                     result = yield result
@@ -382,7 +392,8 @@ def _instantiate_simple(
         else:
             obj = create_mapped_arguments_object(function, info.param_names, args, env)
             bindings["arguments"] = Binding(obj)
-    _instantiate_body(function, cx, env, info)
+    if info.scope.declares:
+        _instantiate_body(function, cx, env, info)
 
 
 def _instantiate(

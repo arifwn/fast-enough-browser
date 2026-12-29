@@ -179,9 +179,34 @@ def _computed_key(node: Any, cx: Any) -> Any:
 
 
 def _object(node: Any, cx: Any) -> Any:
-    """``sec-object-initializer-runtime-semantics-evaluation``."""
+    """``sec-object-initializer-runtime-semantics-evaluation``: at once while
+    the properties are plain and nothing runs JS, then a generator for the
+    rest. No script can see the object before it is made, so its data
+    properties are written directly.
+    """
     obj = JSObject(cx.realm.intrinsics["%Object.prototype%"])
-    for prop in node.properties:
+    properties = obj.properties
+    for index, prop in enumerate(node.properties):
+        if (
+            type(prop) is nodes.SpreadElement
+            or prop.kind != "init"
+            or prop.method
+            or prop.computed
+        ):
+            return _object_from(node, obj, index, cx)
+        key = property_name(prop, cx)
+        if key == "__proto__" and not prop.shorthand:
+            return _object_from(node, obj, index, cx)
+        value = operand(prop.value, cx)
+        if value is MISS:
+            return _object_from(node, obj, index, cx)
+        properties[key] = PropertyDescriptor(value, True, True, True)
+    return obj
+
+
+def _object_from(node: Any, obj: JSObject, first: int, cx: Any) -> Any:
+    properties = obj.properties
+    for prop in node.properties[first:]:
         if type(prop) is nodes.SpreadElement:
             from .iteration import spread_into_object
 
@@ -214,7 +239,7 @@ def _object(node: Any, cx: Any) -> Any:
             value = evaluate_named(value_node, key, cx)
             if type(value) is GeneratorType:
                 value = yield value
-        yield obj.define_own_property(key, PropertyDescriptor(value, True, True, True))
+        properties[key] = PropertyDescriptor(value, True, True, True)
     return obj
 
 

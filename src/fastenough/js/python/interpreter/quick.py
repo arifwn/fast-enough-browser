@@ -113,7 +113,11 @@ def member(node: Any, base: Any, cx: Any) -> Any:
 
 def load(node: Any, cx: Any) -> Any:
     """A literal, ``this``, an identifier, or a chain of members of one."""
-    if type(node) is not nodes.MemberExpression:
+    kind = type(node)
+    if kind is nodes.Identifier:  # as ``_leaf``, one call shorter
+        value = identifier(node, cx)
+        return MISS if type(value) is GeneratorType else value
+    if kind is not nodes.MemberExpression:
         return _leaf(node, cx)
     target = node.object
     if type(target) is nodes.MemberExpression:

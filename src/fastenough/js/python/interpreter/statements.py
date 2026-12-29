@@ -240,6 +240,18 @@ def _if_of(node: Any, branch: Any, cx: Any) -> Any:
         branch = node.consequent if conversions.to_boolean(test) else node.alternate
         if branch is None:
             return Undefined
+    if type(branch) is nodes.BlockStatement and not block_declarations(branch):
+        # ``statement_list`` here, not as a generator of its own.
+        value: Any = Undefined
+        for statement in branch.body:
+            result = EVAL[type(statement)](statement, cx)
+            if type(result) is GeneratorType:
+                result = yield result
+            if type(result) is Abrupt:
+                return update_empty(result, value)
+            if result is not None:
+                value = result
+        return value
     result = _if_clause(branch, cx)
     if type(result) is GeneratorType:
         result = yield result

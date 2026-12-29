@@ -13,7 +13,10 @@ from fastenough.js.api.values import BigInt, Undefined
 from fastenough.js.python.runtime import bigints, comparison, conversions, numbers
 from fastenough.js.python.runtime.errors import throw_type_error
 from fastenough.js.python.runtime.objects import JSObject
-from fastenough.js.python.runtime.operations import instanceof_operator
+from fastenough.js.python.runtime.operations import (
+    instanceof_now,
+    instanceof_operator,
+)
 from fastenough.js.python.runtime.strings import check_string_length
 
 from .references import key_text
@@ -112,6 +115,12 @@ def strictly_unequal(left: Any, right: Any) -> bool:
     return not comparison.is_strictly_equal(left, right)
 
 
+def instance_of(left: Any, right: Any) -> Any:
+    """The ``instanceof`` operator."""
+    result = instanceof_now(left, right)
+    return instanceof_operator(left, right) if result is None else result
+
+
 def has_property_in(left: Any, right: Any) -> Any:
     """The ``in`` operator."""
     if not isinstance(right, JSObject):
@@ -145,5 +154,5 @@ BINARY: dict[str, Callable[[Any, Any], Any]] = {
     "===": comparison.is_strictly_equal,
     "!==": strictly_unequal,
     "in": has_property_in,
-    "instanceof": instanceof_operator,
+    "instanceof": instance_of,
 }

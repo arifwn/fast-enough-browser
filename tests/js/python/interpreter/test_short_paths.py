@@ -232,6 +232,66 @@ LOG = "var log = []; function note(x) { log.push(x); return x }"
             "2,4,0,1,a,b",
         ),
         ("var p = {q: 1}; var o = {__proto__: p, r: p.q}; o.q + o.r", 2),
+        (
+            (
+                "var o = {a: 1, b: this.nothing, ['c']: 2, d: 3, __proto__: {e: 4}};"
+                " String([Object.keys(o), o.e])"
+            ),
+            "a,b,c,d,4",
+        ),
+        # ``instanceof``.
+        (
+            (
+                "function A() {} function B() {} B.prototype = Object.create(A.prototype);"
+                " var b = new B(), bound = A.bind();"
+                " String([b instanceof B, b instanceof A, ({}) instanceof A,"
+                " 1 instanceof A, b instanceof bound, b instanceof Object])"
+            ),
+            "true,true,false,false,true,true",
+        ),
+        (
+            LOG + "function A() {} Object.defineProperty(A, Symbol.hasInstance,"
+            " {value: v => note(v)}); var t = 0 instanceof A; var u = 1 instanceof A;"
+            " String([t, u, log])",
+            "false,true,0,1",
+        ),
+        (
+            LOG + "function A() {} var p = new Proxy({}, {getPrototypeOf() {"
+            " note('trap'); return A.prototype }});"
+            " String([p instanceof A, Object.create(p) instanceof A, log])",
+            "true,true,trap,trap",
+        ),
+        # Parameters that are not only names.
+        (
+            LOG + "function f(a, b = note(a + 1), ...rest) { return [a, b, rest] }"
+            " String([f(1), f(1, 5, 6, 7), log, f.length])",
+            "1,2,,1,5,6,7,2,1",
+        ),
+        (
+            "(function (a, b = () => a, c = a) { a = 2; return b() + ':' + c })(1)",
+            "2:1",
+        ),
+        (
+            "function f(a = b, b) {} try { f() } catch (e) { e.name }",
+            "ReferenceError",
+        ),
+        # ``return`` of every shape, and blocks under ``if``.
+        (
+            (
+                "function f(n) { if (n > 1) { n--; return f(n) } if (n) return f(0);"
+                " return } String([f(3), (function () { return })()])"
+            ),
+            ",",
+        ),
+        (
+            (
+                "var r = []; for (var i = 0; i < 4; i++) { if (i === 1) { continue }"
+                " if (i === 3) { r.push('b'); break } r.push(i) } String(r)"
+            ),
+            "0,2,b",
+        ),
+        ("eval('var x = 1; if (x) { x; var y = 2 }')", 1),
+        ("String(eval('1; if (true) { }'))", "undefined"),
     ],
 )
 def test_values(run, source, expected):
@@ -251,6 +311,9 @@ def test_values(run, source, expected):
         ("(function () { if (a) {} let a })()", "before initialization"),
         ("(function () { var y = z.q; let z })()", "before initialization"),
         ("(function () { let a = a || 1 })()", "before initialization"),
+        ("({}) instanceof 1", "not an object"),
+        ("({}) instanceof {}", "not callable"),
+        ("function A() {} A.prototype = 1; ({}) instanceof A", "non-object"),
         ("new (class extends Object { constructor() { this.a } })", "super"),
         ("var o; o.a = 1", "Cannot set properties of undefined (setting 'a')"),
         ("var o = null; o.a.b", "Cannot read properties of null (reading 'a')"),

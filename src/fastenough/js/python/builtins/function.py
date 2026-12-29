@@ -222,11 +222,6 @@ def _restricted_properties(realm: Any, prototype: Any) -> None:
         )
 
 
-def has_instance(this: Any, args: list[Any], new_target: Any) -> Any:
-    """``sec-function.prototype-%symbol.hasinstance%``."""
-    return operations.ordinary_has_instance(this, arg(args, 0))
-
-
 def install(realm: Any) -> None:
     prototype = realm.intrinsics["%Function.prototype%"]
     _restricted_properties(realm, prototype)
@@ -235,7 +230,9 @@ def install(realm: Any) -> None:
     method(realm, prototype, "bind", bind, 1)
     method(realm, prototype, "call", call, 1)
     method(realm, prototype, "toString", to_source, 0)
-    function = create_builtin_function(has_instance, 1, HAS_INSTANCE, realm=realm)
+    function = create_builtin_function(
+        operations.has_instance, 1, HAS_INSTANCE, realm=realm
+    )
     prototype.properties[HAS_INSTANCE] = PropertyDescriptor(
         function, False, False, False
     )

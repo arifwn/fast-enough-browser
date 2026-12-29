@@ -105,7 +105,14 @@ def _is_lexical(statement: Any) -> bool:
 class ScopeInfo:
     """The declarations of a script, a function body or ``eval`` code."""
 
-    __slots__ = ("annex_b", "functions", "lexical", "lexical_bindings", "var_names")
+    __slots__ = (
+        "annex_b",
+        "declares",
+        "functions",
+        "lexical",
+        "lexical_bindings",
+        "var_names",
+    )
 
     def __init__(self, statements: list[Any], strict: bool) -> None:
         #: ``VarDeclaredNames`` without the functions', without duplicates.
@@ -137,6 +144,10 @@ class ScopeInfo:
         #: with ``var`` (``sec-block-level-function-declarations-web-legacy-
         #: compatibility-semantics``).
         self.annex_b: list[Any] = [] if strict else _annex_b(statements, self.lexical)
+        #: Whether a function with this body has anything to declare.
+        self.declares = bool(
+            self.var_names or self.functions or self.lexical or self.annex_b
+        )
 
 
 def _var_names(statements: list[Any]) -> list[str]:
