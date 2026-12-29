@@ -52,10 +52,12 @@ function eos(stream, options, callback) {
   validateAbortSignal(options.signal, 'options.signal');
 
   let called = false;
+  // The paths that end at once have added no listeners to remove.
+  let listening = false;
   const ondone = (...args) => {
     if (called) return;
     called = true;
-    cleanup();
+    if (listening) cleanup();
     callback(...args);
   };
 
@@ -101,6 +103,8 @@ function eos(stream, options, callback) {
     nextTick(ondone, new AbortError(undefined, { cause: options.signal.reason }));
     return nop;
   }
+
+  listening = true;
 
   const onfinish = () => {
     writableFinished = true;
