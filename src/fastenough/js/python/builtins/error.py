@@ -5,7 +5,6 @@ CallSites.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Any
 
@@ -404,6 +403,8 @@ def _callsite_eval_origin(frame: tuple[Any, ...]) -> Any:
 
 def _callsite_script_hash(frame: tuple[Any, ...]) -> str:
     source = from_code_units(frame[1].source)
+    import hashlib  # only for getScriptHash: OpenSSL is slow to load
+
     return hashlib.sha256(source.encode("utf-8", "replace")).hexdigest()
 
 
