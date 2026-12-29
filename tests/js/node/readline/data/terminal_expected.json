@@ -1,0 +1,1423 @@
+{
+ "typing": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "state",
+    "h",
+    "hello",
+    5,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "e",
+    "hello",
+    5,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "l",
+    "hello",
+    5,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "l",
+    "hello",
+    5,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "o",
+    "hello",
+    5,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "left",
+    "hello",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "left",
+    "hello",
+    3,
+    {
+     "cols": 5,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "x",
+    "helXlo",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "home",
+    "helXlo",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "y",
+    "YhelXlo",
+    1,
+    {
+     "cols": 3,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "e",
+    "YhelXlo",
+    7,
+    {
+     "cols": 9,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "backspace",
+    "YhelXl",
+    6,
+    {
+     "cols": 8,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "a",
+    "YhelXl",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "delete",
+    "helXl",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "right",
+    "helXl",
+    1,
+    {
+     "cols": 3,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "f",
+    "helXl",
+    2,
+    {
+     "cols": 4,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "b",
+    "helXl",
+    1,
+    {
+     "cols": 3,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "end",
+    "helXl",
+    5,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    null,
+    "helXl!",
+    6,
+    {
+     "cols": 8,
+     "rows": 0
+    }
+   ],
+   [
+    "history",
+    [
+     "helXl!"
+    ]
+   ],
+   [
+    "line",
+    "helXl!"
+   ],
+   [
+    "state",
+    "return",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "helXl!"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "state",
+    "q",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "u",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "i",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "t",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "return",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Ghello\u001b[1D\u001b[1D\u001b[1G\u001b[0J> helXlo\u001b[7G\u001b[4D\u001b[1G\u001b[0J> YhelXlo\u001b[4G\u001b[6C\u001b[1G\u001b[0J> YhelXl\u001b[9G\u001b[6D\u001b[1G\u001b[0J> helXl\u001b[3G\u001b[1C\u001b[1C\u001b[1D\u001b[4C!\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "kill": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "state",
+    "o",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "n",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "e",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "space",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "t",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "w",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "o",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "space",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "t",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "h",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "r",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "e",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "e",
+    "one two three",
+    13,
+    {
+     "cols": 15,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "w",
+    "one two ",
+    8,
+    {
+     "cols": 10,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "y",
+    "one two ",
+    8,
+    {
+     "cols": 10,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "b",
+    "one two ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "f",
+    "one two ",
+    8,
+    {
+     "cols": 10,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "b",
+    "one two ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "d",
+    "one ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "a",
+    "one ",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "f",
+    "one ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "k",
+    "one ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "y",
+    "one ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "u",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "y",
+    "one ",
+    4,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "backspace",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "line",
+    ""
+   ],
+   [
+    "state",
+    "return",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "history",
+    [
+     "quit"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "state",
+    "q",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "u",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "i",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "t",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "return",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gone two three\u001b[1G\u001b[0J> one two \u001b[11G\u001b[4D\u001b[4C\u001b[4D\u001b[1G\u001b[0J> one \u001b[7G\u001b[4D\u001b[4C\u001b[1G\u001b[0J> one \u001b[7G\u001b[1G\u001b[0J> \u001b[3Gone \u001b[1G\u001b[0J> \u001b[3G\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "history": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "history",
+    [
+     "one"
+    ]
+   ],
+   [
+    "line",
+    "one"
+   ],
+   [
+    "history",
+    [
+     "two",
+     "one"
+    ]
+   ],
+   [
+    "line",
+    "two"
+   ],
+   [
+    "history",
+    [
+     "other",
+     "two",
+     "one"
+    ]
+   ],
+   [
+    "line",
+    "other"
+   ],
+   [
+    "history",
+    [
+     "other",
+     "two",
+     "one"
+    ]
+   ],
+   [
+    "line",
+    "other"
+   ],
+   [
+    "history",
+    [
+     "o",
+     "other",
+     "two",
+     "one"
+    ]
+   ],
+   [
+    "line",
+    "o"
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "o",
+     "other",
+     "two",
+     "one"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gone\r\r\n\u001b[1G\u001b[0J> \u001b[3Gtwo\r\r\n\u001b[1G\u001b[0J> \u001b[3Gother\r\r\n\u001b[1G\u001b[0J> \u001b[3G\u001b[1G\u001b[0J> other\u001b[8G\u001b[1G\u001b[0J> two\u001b[6G\u001b[1G\u001b[0J> other\u001b[8G\r\r\n\u001b[1G\u001b[0J> \u001b[3Go\u001b[1G\u001b[0J> other\u001b[8G\u001b[1G\u001b[0J> one\u001b[6G\u001b[1G\u001b[0J> other\u001b[8G\u001b[1G\u001b[0J> o\u001b[4G\r\r\n\u001b[1G\u001b[0J> \u001b[3G\u001b[1G\u001b[0J> \u001b[3G\u001b[1G\u001b[0J> o\u001b[4G\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "complete": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "history",
+    [
+     "apricot"
+    ]
+   ],
+   [
+    "line",
+    "apricot"
+   ],
+   [
+    "history",
+    [
+     "ban",
+     "apricot"
+    ]
+   ],
+   [
+    "line",
+    "ban"
+   ],
+   [
+    "history",
+    [
+     "zz",
+     "ban",
+     "apricot"
+    ]
+   ],
+   [
+    "line",
+    "zz"
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "zz",
+     "ban",
+     "apricot"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gap\r\r\napple    apricot\r\r\n\r\r\n\u001b[1G\u001b[0J> ap\u001b[5G\r\r\napple    apricot\r\r\n\r\r\n\u001b[1G\u001b[0J> ap\u001b[5Gricot\r\r\n\u001b[1G\u001b[0J> \u001b[3Gban\r\r\nbanana  band\r\r\n\r\r\n\u001b[1G\u001b[0J> ban\u001b[6G\r\r\nbanana  band\r\r\n\r\r\n\u001b[1G\u001b[0J> ban\u001b[6G\r\r\n\u001b[1G\u001b[0J> \u001b[3Gzz\r\r\napple    apricot  banana   band     日本\r\r\n\r\r\n\u001b[1G\u001b[0J> zz\u001b[5G\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "complete-async": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "history",
+    [
+     "ap"
+    ]
+   ],
+   [
+    "line",
+    "ap"
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "ap"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gap\r\r\napple    apricot\r\r\n\r\r\n\u001b[1G\u001b[0J> ap\u001b[5G\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "wide": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "state",
+    null,
+    "日本語",
+    3,
+    {
+     "cols": 8,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    null,
+    "日本語",
+    3,
+    {
+     "cols": 8,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    null,
+    "日本語",
+    3,
+    {
+     "cols": 8,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "left",
+    "日本語",
+    2,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "a",
+    "日本a語",
+    3,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "backspace",
+    "日本語",
+    2,
+    {
+     "cols": 6,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "backspace",
+    "日語",
+    1,
+    {
+     "cols": 4,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    null,
+    "日😀é語",
+    4,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    null,
+    "日😀é語",
+    4,
+    {
+     "cols": 7,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "a",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "b",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "c",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "d",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "e",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "f",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "g",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "h",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "i",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "j",
+    "日😀éabcdefghij語",
+    14,
+    {
+     "cols": 5,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "k",
+    "日😀éabcdefghijklm語",
+    17,
+    {
+     "cols": 8,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "l",
+    "日😀éabcdefghijklm語",
+    17,
+    {
+     "cols": 8,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "m",
+    "日😀éabcdefghijklm語",
+    17,
+    {
+     "cols": 8,
+     "rows": 1
+    }
+   ],
+   [
+    "state",
+    "a",
+    "日😀éabcdefghijklm語",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "right",
+    "日😀éabcdefghijklm語",
+    1,
+    {
+     "cols": 4,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "delete",
+    "日éabcdefghijklm語",
+    1,
+    {
+     "cols": 4,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "e",
+    "日éabcdefghijklm語",
+    16,
+    {
+     "cols": 8,
+     "rows": 1
+    }
+   ],
+   [
+    "history",
+    [
+     "日éabcdefghijklm語"
+    ]
+   ],
+   [
+    "line",
+    "日éabcdefghijklm語"
+   ],
+   [
+    "state",
+    "return",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "日éabcdefghijklm語"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "state",
+    "q",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "u",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "i",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "t",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "state",
+    "return",
+    "",
+    0,
+    {
+     "cols": 2,
+     "rows": 0
+    }
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3G日本語\u001b[2D\u001b[1G\u001b[0J> 日本a語\u001b[8G\u001b[1G\u001b[0J> 日本語\u001b[7G\u001b[1G\u001b[0J> 日語\u001b[5G😀\u001b[1G\u001b[0J> 日😀é語\u001b[8Gabcdefghi\u001b[1G\u001b[0J> 日😀éabcdefghij語\u001b[6Gkl\u001b[1A\u001b[1G\u001b[0J> 日😀éabcdefghijklm語\u001b[9G\u001b[1A\u001b[1G\u001b[0J> 日😀éabcdefghijklm語\u001b[3G\u001b[1A\u001b[2C\u001b[1G\u001b[0J> 日éabcdefghijklm語\u001b[5G\u001b[1A\u001b[1G\u001b[0J> 日éabcdefghijklm語\u001b[9G\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "paste": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "history",
+    [
+     "a"
+    ]
+   ],
+   [
+    "line",
+    "a"
+   ],
+   [
+    "history",
+    [
+     "b",
+     "a"
+    ]
+   ],
+   [
+    "line",
+    "b"
+   ],
+   [
+    "history",
+    [
+     "c\td",
+     "b",
+     "a"
+    ]
+   ],
+   [
+    "line",
+    "c\td"
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "c\td",
+     "b",
+     "a"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Ga\r\r\n\u001b[1G\u001b[0J> \u001b[3Gb\r\r\n\u001b[1G\u001b[0J> \u001b[3Gc\td\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "interrupt": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gabc",
+  "status": 0,
+  "restored": true
+ },
+ "sigint": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "SIGINT",
+    "abc"
+   ],
+   [
+    "SIGINT",
+    ""
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gabc\u001b[1G\u001b[0J> \u001b[3G",
+  "status": 0,
+  "restored": true
+ },
+ "end": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gab\u001b[2D\u001b[1G\u001b[0J> b\u001b[3G\u001b[1G\u001b[0J> \u001b[3G",
+  "status": 0,
+  "restored": true
+ },
+ "question": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "history",
+    [
+     "bob"
+    ]
+   ],
+   [
+    "answer",
+    "bob"
+   ],
+   [
+    "history",
+    [
+     "carl",
+     "bob"
+    ]
+   ],
+   [
+    "answer",
+    "carl"
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "carl",
+     "bob"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0Jname? \u001b[7Gbob\r\r\n\u001b[1G\u001b[0Jagain? \u001b[8Gcarl\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ },
+ "clear": {
+  "log": [
+   [
+    "raw",
+    true,
+    true
+   ],
+   [
+    "history",
+    [
+     "abcd"
+    ]
+   ],
+   [
+    "line",
+    "abcd"
+   ],
+   [
+    "history",
+    [
+     "quit",
+     "abcd"
+    ]
+   ],
+   [
+    "line",
+    "quit"
+   ],
+   [
+    "close",
+    false
+   ],
+   [
+    "exit"
+   ]
+  ],
+  "screen": "\u001b[1G\u001b[0J> \u001b[3Gabc\u001b[1;1H\u001b[0J\u001b[1G\u001b[0J> abc\u001b[6Gd\r\r\n\u001b[1G\u001b[0J> \u001b[3Gquit\r\r\n",
+  "status": 0,
+  "restored": true
+ }
+}

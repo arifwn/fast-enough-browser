@@ -1,0 +1,34 @@
+late 3
+a
+undefined 0 1 false
+true [object Object]
+{ value: 'x', done: false } { value: undefined, done: true } { value: undefined, done: true }
+rl error bad
+threw bad
+got q
+got r
+got s
+"a? \r\n" > 
+pp
+""
+"\u001b[2G\u001b[2C\u001b[3B\u001b[2K\u001b[0J"
+""
+""
+ERR_INVALID_ARG_TYPE The "stream" argument must be an instance of Writable. Received type number (1)
+ERR_OUT_OF_RANGE The value of "x" is out of range. It must be an integer. Received 1.5
+ERR_INVALID_ARG_TYPE The "x" argument must be of type number. Received type string ('a')
+ERR_OUT_OF_RANGE The value of "dir" is out of range. It must be >= -1 && <= 1. Received 2
+ERR_INVALID_ARG_TYPE The "dy" argument must be of type number. Received undefined
+ERR_INVALID_ARG_TYPE The "options.autoCommit" property must be of type boolean. Received type number (1)
+true
+ERR_INVALID_ARG_VALUE The argument 'x' is invalid. Received NaN
+true
+ERR_INVALID_CURSOR_POS Cannot set cursor row without setting its column
+true
+true
+true
+true
+true
+ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+true
+"\u001b[2K\u001b[3;2H\u001b[4G\u001b[1D\u001b[2B"

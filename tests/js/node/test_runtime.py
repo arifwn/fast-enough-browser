@@ -50,8 +50,8 @@ def test_unknown_and_unwritten_builtins(runtime):
         runtime.require_builtin("node:nope")
     assert unknown.value.message == "No such built-in module: node:nope"
     with pytest.raises(js.ThrownError) as missing:
-        runtime.require_builtin("zlib")
-    assert missing.value.message == "node:zlib is not supported yet by fastenough.js"
+        runtime.require_builtin("dgram")
+    assert missing.value.message == "node:dgram is not supported yet by fastenough.js"
 
 
 def test_compile_function_keeps_line_numbers(runtime):

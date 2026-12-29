@@ -58,6 +58,8 @@ function Transform(options) {
   this._readableState.needReadable = true;
   this._readableState.sync = false;
 
+  this.on('prefinish', prefinish);
+
   if (options) {
     if (typeof options.transform === 'function') {
       this._transform = options.transform;
@@ -71,24 +73,32 @@ function Transform(options) {
 ObjectSetPrototypeOf(Transform.prototype, Duplex.prototype);
 ObjectSetPrototypeOf(Transform, Duplex);
 
-Transform.prototype._final = function (cb) {
+function final(cb) {
   if (typeof this._flush === 'function' && !this._readableState.destroyed) {
     this._flush((er, data) => {
       if (er) {
-        cb(er);
+        if (cb) cb(er);
+        else this.destroy(er);
         return;
       }
       if (data !== null && data !== undefined) {
         this.push(data);
       }
       this.push(null);
-      cb();
+      if (cb) cb();
     });
   } else {
     this.push(null);
-    cb();
+    if (cb) cb();
   }
-};
+}
+
+// A stream with its own `_final` still has its `_flush` run, as Node does.
+function prefinish() {
+  if (this._final !== final) final.call(this);
+}
+
+Transform.prototype._final = final;
 
 Transform.prototype._transform = function (chunk, encoding, callback) {
   throw new codes.ERR_METHOD_NOT_IMPLEMENTED('_transform()');

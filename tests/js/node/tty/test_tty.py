@@ -7,6 +7,7 @@ import io
 import json
 import os
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -392,3 +393,15 @@ def test_console_colours_a_pipe_under_force_color(env, expected):
         check=True,
     )
     assert result.stdout == expected
+
+
+def test_raw_mode_keeps_output_processing_and_sigterm_gives_the_terminal_back():
+    rc, out, lflag = _run_pty_script(
+        "process.stdin.setRawMode(true); console.log('one'); console.log('two');"
+        "setInterval(() => {}, 1000);"
+        "require('child_process').execFileSync('kill', [String(process.pid)]);"
+    )
+    assert "one\r\ntwo\r\n" in out
+    assert rc == -signal.SIGTERM
+    assert lflag & termios.ICANON
+    assert lflag & termios.ECHO

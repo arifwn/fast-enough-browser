@@ -1,6 +1,5 @@
 // require('stream/web') and require('node:stream/web'): the Web Streams
-// Standard's interfaces, the same objects as the globals. Node's
-// CompressionStream and DecompressionStream are not here: there is no zlib.
+// Standard's interfaces, the same objects as the globals.
 'use strict';
 
 const readable = require('internal/webstreams/readablestream');
@@ -27,3 +26,18 @@ module.exports = {
   TextEncoderStream: encoding.TextEncoderStream,
   TextDecoderStream: encoding.TextDecoderStream,
 };
+
+// Loaded when first read: they need zlib.
+for (const name of ['CompressionStream', 'DecompressionStream']) {
+  Object.defineProperty(module.exports, name, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const value = require('internal/webstreams/compression')[name];
+      Object.defineProperty(module.exports, name, {
+        configurable: true, enumerable: true, writable: true, value,
+      });
+      return value;
+    },
+  });
+}

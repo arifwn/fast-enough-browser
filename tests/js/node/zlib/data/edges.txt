@@ -1,0 +1,9 @@
+pipeline true
+lines 20000
+bad Z_DATA_ERROR
+destroyed write false true
+destroyed end false true
+destroyed flush false true
+destroyed params false true
+many 50 true
+closed true

@@ -677,7 +677,6 @@ Differences from Node 26.15.0:
 - No `rejectionHandled` event.
 - A `process.nextTick` costs about 0.2 ms on the reference engine.
 - `stdout` and `stderr` are `Writable`s whose writes happen synchronously and always return true. Each write reaches the fd at once (`bindings/stdio.py` flushes it), as Node writes synchronously, so text comes in order with what the program or a child writes to the fd itself and shows during a busy loop. A reader that went away makes `write EPIPE` an `'error'` of the stream (from `console` too), which ends a program that does not handle it, as in Node.
-- There is no `readline`.
 - `versions` holds `node`, `unicode` and `fastenough`, `release` has only `name` and `lts`, `features` and `config` are minimal, and `process.title` does not rename the process.
 - `memoryUsage()` gives the peak resident size as `rss` (0 on Windows) and 0 for everything else.
 - Timers are kept by time of expiry, not in Node's lists per duration. A callback here takes longer than in V8, so which of a short timer and an immediate comes first can differ, as it can in Node under load.
@@ -726,7 +725,7 @@ Known differences from Node 26.15.0:
 
 - `tty.isatty(fd)` checks `runtime.stdin`/`stdout`/`stderr` for fds `0`..`2` and `os.isatty` for higher fds, returning `false` without throwing for non-integer, negative, out-of-range or closed fds.
 - `tty.WriteStream(fd)` validates the fd (`ERR_INVALID_FD`, `ERR_TTY_INIT_FAILED`) and provides `isTTY` (`true`), `columns`, `rows`, `_refreshSize()`, `getWindowSize()`, `getColorDepth(env)` and `hasColors(count, env)` following Node's `FORCE_COLOR` (including the one-time `NO_COLOR`/`NODE_DISABLE_COLORS` warning), `NO_COLOR`, `NODE_DISABLE_COLORS`, `TERM === 'dumb'`, `TMUX`, `TF_BUILD`+`AGENT_NAME`, `CI` variables, `TEAMCITY_VERSION`, `TERM_PROGRAM`, `COLORTERM` and `TERM` rules, `clearLine(dir, cb)`, `clearScreenDown(cb)`, `cursorTo(x, y, cb)`, `moveCursor(dx, dy, cb)`, `write` and `end`.
-- `tty.ReadStream(fd)` validates the fd and provides `isTTY`, `isRaw`, `rawMode` and `setRawMode(mode)` (`true`, `false`, `'raw'`, `'io'`) via `termios` and `tty.setraw`, saving the original terminal attributes and restoring them on `process` `'exit'` and `atexit`.
+- `tty.ReadStream(fd)` validates the fd and provides `isTTY`, `isRaw`, `rawMode` and `setRawMode(mode)` (`true`, `false`, `'raw'`, `'io'`) via `termios` (libuv's raw mode, which keeps output processing; SIGTERM gives the terminal back, SIGHUP does not), saving the original terminal attributes and restoring them on `process` `'exit'` and `atexit`.
 - `process.stdout`, `process.stderr` and `process.stdin` (`lib/internal/process/main.js`) are lazy getters that instantiate `tty.WriteStream` / `tty.ReadStream` when `stdio.isTTY(fd)` is true and otherwise fall back to non-TTY stream objects, so `tty.js` is not loaded unless a program reads a terminal stream or requires `'tty'`. `chalk@5` and `supports-color@10` give Node's exact bytes under `FORCE_COLOR=1`, `FORCE_COLOR=0`, piped output and a pseudo-terminal.
 
 Known differences from Node 26.15.0:
@@ -815,7 +814,7 @@ Known differences from Node 26.15.0:
 - **`URL` and `url`**: `URLPattern` is omitted; `URL.createObjectURL` throws `ERR_INVALID_ARG_TYPE` (no `Blob`). `url.parse` error messages for `url.format` / `urlToHttpOptions` reflect base `ERR_INVALID_ARG_TYPE` formatting. `bindings/url.py` implements WHATWG URL parsing independently of `fastenough.utils.url`.
 - **`EventTarget`, `DOMException`, and `AbortSignal`**: `EventTarget` keeps `currentTarget`, `eventPhase`, and `composedPath()` active across every listener during `dispatchEvent` as the WHATWG DOM Standard specifies (Node 26 resets `currentTarget` after the first listener). `QuotaExceededError` (a global `DOMException` subclass with `quota` and `requested`, as in Node 26) is what `crypto.getRandomValues` throws for more than 65,536 bytes.
 - **`structuredClone`**: uses an explicit work stack so a 100,000-deep object succeeds where Node throws `RangeError: Maximum call stack size exceeded`. `Proxy` objects cannot be distinguished from their targets through `js.api`, so a proxy to a cloneable target clones as that target instead of throwing `DataCloneError`. `AggregateError` clones as `Error` without `errors`, and `SharedArrayBuffer` does not exist.
-- **`-e` / `-p` built-in globals**: reading an unimplemented built-in module global (such as `zlib`) throws `ERR_NOT_SUPPORTED_YET` when its getter runs; in the REPL, `crypto` is now Web Crypto (matching Node 26, superseding the older note under `crypto` above).
+- **`-e` / `-p` built-in globals**: reading an unimplemented built-in module global (such as `dgram`) throws `ERR_NOT_SUPPORTED_YET` when its getter runs; in the REPL, `crypto` is now Web Crypto (matching Node 26, superseding the older note under `crypto` above).
 
 ## js.node: net and dns
 
@@ -861,7 +860,7 @@ Tests: `tests/js/node/webstreams/`, against tables Node printed (`data/generate.
 
 Known differences from Node 26.15.0:
 
-- **Missing**: `CompressionStream` and `DecompressionStream` (no `zlib`), `stream/consumers.blob` (no `Blob`; it rejects with `ERR_NOT_SUPPORTED_YET`), and moving a stream with `structuredClone`'s `transfer`.
+- **Missing**: `stream/consumers.blob` (no `Blob`; it rejects with `ERR_NOT_SUPPORTED_YET`), and moving a stream with `structuredClone`'s `transfer`.
 - **Node stream helpers**: `finished`, `pipeline`, `addAbortSignal` and the `isReadable` family take Node streams only, not Web streams.
 - **`pipeTo`**: each write starts in a microtask after its read, so that a long chain does not overflow. Whether a `pull` or the write of the chunk before it comes first can differ.
 - **Pooled `Buffer`s**: a `Buffer` that may come from the pool (a view under 32 KiB of a 64 KiB buffer) given to a byte stream is copied, so it is not detached. Node throws `TypeError`.
@@ -876,11 +875,12 @@ Known differences from Node 26.15.0:
 - **JS**: `lib/http.js` and `lib/internal/http/` (`incoming`, `outgoing`, `client`, `agent`, `server`). An `https` module builds on them: `ClientRequest` takes `createConnection`, `_defaultAgent` and an agent of another `protocol`, and `internal/http/server` exports `storeHTTPOptions`, `connectionListener`, `setupConnectionsTracking` and `httpServerPreClose`.
 - **Tests**: `tests/js/node/http/`, against what Node printed (`tests/data/js-node/http/make.py`): the client against a plain Python socket server, the server against raw bytes over `net`, and both ends in JS.
 - **Speed**: the interpreter sets it. On CPython 3.15.2, one small request and response with both ends in one process takes about 75 ms (Node: 0.3 ms), with or without keep-alive; 16 MiB takes about 2.5 s each way (Node: 0.06 s). Measured on an 8-core machine that was also busy with other work.
-- **With `express` 5**: routes, `express.json`, `express.static`, `sendFile`, redirects and the error pages give Node's responses, but only with `zlib` and `diagnostics_channel` to `require` (`body-parser` and `router` load them at once).
+- **With `express` 5**: routes, `express.json`, `express.static`, `sendFile`, redirects and the error pages give Node's responses.
+- **`diagnostics_channel`** (`lib/diagnostics_channel.js`): channels, stores with a `withScope` method, and `tracingChannel`. No built-in module publishes to a channel, `boundedChannel` is not there, a channel is never forgotten, and there is no `AsyncLocalStorage`.
 
 Known differences from Node 26.15.0:
 
-- **Missing**: `fetch`, `http2`, `diagnostics_channel` and its HTTP channels, `WebSocket`, `CloseEvent`, `MessageEvent`, `setGlobalProxyFromEnv` and the `proxyEnv` option, `setMaxIdleHTTPParsers`, `--max-http-header-size` (`maxHeaderSize` is always 16 KiB unless an option says otherwise), and the `_http_*` module names.
+- **Missing**: `fetch`, `http2`, the `diagnostics_channel` channels of `http` itself, `WebSocket`, `CloseEvent`, `MessageEvent`, `setGlobalProxyFromEnv` and the `proxyEnv` option, `setMaxIdleHTTPParsers`, `--max-http-header-size` (`maxHeaderSize` is always 16 KiB unless an option says otherwise), and the `_http_*` module names.
 - **Upgrade with a body**: a server's `'upgrade'` is emitted when the request's body has arrived, and `socket` is the connection itself. Node emits it at the head, with a stream in front of the socket.
 - **Parser errors**: the same `code` and `reason`; `bytesParsed` differs for `HPE_PAUSED_H2_UPGRADE` and by one byte in a few others. `'clientError'` comes with the same fields.
 - **Header lists**: a client keeps at most `maxHeadersCount` headers, and `rawHeaders` of a long response is cut to them; a list of up to 32 headers is whole, as in Node.
@@ -888,6 +888,46 @@ Known differences from Node 26.15.0:
 - **The server's socket**: the server reads it with `'data'` listeners, where Node's parser takes the handle itself. A program that adds its own `'data'` listener sees the same bytes beside the server, and `socket.listenerCount('data')` counts the server's.
 - **Order**: when a handler answers before reading the body, the request's `'end'` can come before the response's `'close'`, where Node has `'close'` first.
 - **Timers**: the request and headers timeouts are checked every `connectionsCheckingInterval` against the wall clock.
+
+## js.node: zlib
+
+`require('zlib')` is `lib/zlib.js` over `bindings/zlib.py` (Python's `zlib`, and `compression.zstd` from CPython 3.14):
+
+- **Streams**: `Deflate`, `Inflate`, `Gzip`, `Gunzip`, `DeflateRaw`, `InflateRaw`, `Unzip`, `ZstdCompress`, `ZstdDecompress` and their `create*` functions, as `Transform`s with `flush`, `params`, `reset`, `close`, `bytesWritten`, backpressure and `rejectGarbageAfterEnd`.
+- **One call forms**: callback and `*Sync`, with `maxOutputLength` and `info`. `crc32`, `constants` and `codes`.
+- **Globals and `stream/web`**: `CompressionStream` and `DecompressionStream` (`lib/internal/webstreams/compression.js`) for `deflate`, `deflate-raw` and `gzip`: a zlib stream seen as a pair of Web streams, with a plain `TypeError` for bad data, trailing data and truncated input.
+
+Work of a stream or a callback form runs on `UV_THREADPOOL_SIZE` worker threads, the `*Sync` forms on the loop thread. Compressors write raw deflate with their own zlib and gzip headers, so that `params` works.
+
+Figures (CPython 3.15.2, Linux, 16 MiB of text that compresses to 6 MiB; Node 26.15.0 in brackets): `gzipSync` 1.3 s (0.9 s), `gunzipSync` 0.13 s (0.12 s), `gzip` and `gunzip` with a callback 1.3 and 0.14 s (1.1 and 0.07 s), and through `pipeline` from file to file 7.0 and 10.6 s (1.1 and 0.17 s). The pipeline's time is the interpreter running the stream code for each chunk.
+
+Tests: `tests/js/node/zlib/`, against what Node printed (`data/generate.sh`), and the Web Platform Tests of `compression/` at `db49fbe8` (`tests/data/js-node/compression/`). `expected_failures.txt` lists the Brotli subtests and those that need `WebAssembly` to make a `SharedArrayBuffer`. `compression-large-flush-output` is skipped: it passes, but takes over 8 minutes, as it inflates in JS.
+
+Known differences from Node 26.15.0:
+
+- **Not there**: Brotli (no standard library module), `crc32c`, and the ZIP archive API (`ZipFile`, `ZipEntry` and the rest). Brotli, `crc32c` and `'brotli'` streams throw `ERR_NOT_SUPPORTED_YET`. Zstd needs CPython 3.14.
+- **Output bytes** can differ, as the compression library is Python's.
+- **`params`** restarts the compressor after a sync flush, so the history is dropped and the ratio is a little worse.
+- **Order**: callbacks and events of one stream that Node does not promise an order for can interleave differently. A `Writable` here emits `'finish'` synchronously after `_final`'s callback.
+
+## js.node: readline
+
+`require('readline')` and `require('readline/promises')` (`lib/readline.js`, `lib/readline/promises.js`, `lib/internal/readline/`):
+
+- **Lines** from any input: every line ending, `crlfDelay`, a last line without an ending, characters split between chunks, `question` with `signal` (and `util.promisify`), `prompt`, `write`, `pause`, `resume`, `close`, `signal`, `for await`.
+- **On a terminal**: the editing keys, the kill buffer with Ctrl+Y, history (also with a typed prefix) and its event, tab completion with a synchronous, callback or promise completer, wide characters, wrapped lines, `'SIGINT'`, Ctrl+D, and raw mode left at close and at exit.
+- **`emitKeypressEvents`**, `clearLine`, `clearScreenDown`, `cursorTo`, `moveCursor`, and `Readline` with `commit`, `rollback` and `autoCommit`.
+
+A stream that is no terminal is split by string methods, one pass per chunk. 10,000 lines of 31 characters take 3.4 s with `on('line')` and 9.5 s with `for await` (Node: 10 and 30 ms); the time is the interpreter's cost of an event and of an `await` for each line.
+
+Tests: `tests/js/node/readline/`, against what Node printed, the terminal cases on a pseudo-terminal.
+
+Known differences from Node 26.15.0:
+
+- **Editing**: no undo (Ctrl+_), redo, yank-pop (Alt+Y) or reverse history search. Ctrl+Z emits `'SIGTSTP'` if it has a listener and otherwise does nothing: the process does not stop.
+- **Screen output** is the same cursor moves in most cases, not byte for byte. Node leaves a stale row in one case of a wrapped line with wide characters, which does not happen here.
+- **Internal members**: the methods and fields whose names start with `_` are not all Node's, and `Interface.prototype` has another list.
+- **`Symbol.dispose`** is not in the engine; `close` is also under `Symbol.for('nodejs.dispose')`.
 
 ## Current state
 
@@ -904,6 +944,8 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 - `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery, promises seen from the host (`create_promise`, `promise_state`, `promise_result`), and modules (`compile_module`, `create_json_module`, `create_synthetic_module`, the load hook).
 - `js.test262`: the runner, for any engine of `js.api`.
 - `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop with its poll phase and a worker pool, `events` (with `events.on`), `path`, `Buffer`, `fs` (synchronous, callbacks on worker threads, promises and streams), `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`, `crypto` (hashes, HMAC, random values, key derivation, and `Transform` streams), `tty`, `child_process` (`spawn`, `fork` with a JSON channel, the synchronous and buffered forms), `stream` and `stream/promises`, Web Streams (`stream/web`, the globals, `stream/consumers`), `net` and `dns.lookup`, `http` (client, `Agent` and server), a non-blocking `process.stdin`, `URL`, `url` and `querystring`, `EventTarget`, `AbortController`, `DOMException`, `structuredClone`, and `Error.prepareStackTrace` with CallSites; `semver`, `minimist`, `marked`, `chalk`, `nanoid`, `uuid`, `depd`, `callsites`, `split2`, `concat-stream`, `readable-stream`, `through2` and `get-stream` give Node 26.15.0's output. Missing next: `tls` and `https`, `zlib`, `readline`, `crypto.subtle` and ciphers, and the speed of streams (about 4 ms a 64 KiB chunk through two sockets, 2 ms a Web Streams chunk). A built-in that loads after a program replaced a global it takes (`globalThis.Error = 5`, then `require('fs')`) breaks, where Node's primordials keep the originals.
+
+- `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop with its poll phase and a worker pool, `events` (with `events.on`), `path`, `Buffer`, `fs` (synchronous, callbacks on worker threads, promises and streams), `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`, `crypto` (hashes, HMAC, random values, key derivation, and `Transform` streams), `tty`, `child_process` (`spawn`, `fork` with a JSON channel, the synchronous and buffered forms), `stream` and `stream/promises`, Web Streams (`stream/web`, the globals, `stream/consumers`), `net` and `dns.lookup`, `zlib` with `CompressionStream`, `readline`, a non-blocking `process.stdin`, `URL`, `url` and `querystring`, `EventTarget`, `AbortController`, `DOMException`, `structuredClone`, and `Error.prepareStackTrace` with CallSites; `semver`, `minimist`, `marked`, `chalk`, `nanoid`, `uuid`, `depd`, `callsites`, `split2`, `concat-stream`, `readable-stream`, `through2` and `get-stream` give Node 26.15.0's output. Missing next: `http` and `tls`, `crypto.subtle` and ciphers, and the speed of streams (about 4 ms a 64 KiB chunk through two sockets, 2 ms a Web Streams chunk). A built-in that loads after a program replaced a global it takes (`globalThis.Error = 5`, then `require('fs')`) breaks, where Node's primordials keep the originals.
 
 ## Roadmap
 

@@ -1,0 +1,47 @@
+a ["a","b","c","d","","e"]
+b ["a","b"]
+b2 ["a","","b"]
+b3 ["a","b"]
+c ["x","y","z"]
+d ["é"]
+e ["abcd"]
+f ["",""]
+false  undefined >  []
+[
+  'Interface',
+  'clearLine',
+  'clearScreenDown',
+  'createInterface',
+  'cursorTo',
+  'emitKeypressEvents',
+  'moveCursor',
+  'promises'
+]
+close
+true
+ERR_USE_AFTER_CLOSE readline was closed Error
+prompt ERR_USE_AFTER_CLOSE readline was closed
+pause ERR_USE_AFTER_CLOSE readline was closed
+resume ERR_USE_AFTER_CLOSE readline was closed
+write ERR_USE_AFTER_CLOSE readline was closed
+Q> 
+answer bob
+line carl
+"P> Q> name? name? "
+line zed
+[ 'Interface', 'Readline', 'createInterface' ] Interface false
+yes
+AbortError ABORT_ERR The operation was aborted
+AbortError ABORT_ERR The operation was aborted why
+pending
+Error ERR_USE_AFTER_CLOSE readline was closed
+done true
+true
+r7 close
+undefined input.on is not a function
+ERR_INVALID_ARG_VALUE The argument 'completer' is invalid. Received 1
+ERR_INVALID_ARG_TYPE The "history" argument must be an instance of Array. Received type number (1)
+ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0. Received -1
+ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('a')
+ok
+false 100 30 undefined 500 8

@@ -329,4 +329,11 @@ E('ERR_INVALID_PROTOCOL', 'Protocol "%s" not supported. Expected "%s"',
   TypeError);
 E('ERR_UNESCAPED_CHARACTERS', '%s contains unescaped characters', TypeError);
 
+// js-node-zlib.
+E('ERR_BUFFER_TOO_LARGE', 'Cannot create a Buffer larger than %s bytes', RangeError);
+E('ERR_TRAILING_JUNK_AFTER_STREAM_END',
+  'Trailing junk found after the end of the compressed stream', TypeError);
+E('ERR_ZSTD_INVALID_PARAM', '%s is not a valid zstd parameter', RangeError);
+E('ERR_USE_AFTER_CLOSE', '%s was closed');
+
 module.exports = { codes, E, describeReceived };
