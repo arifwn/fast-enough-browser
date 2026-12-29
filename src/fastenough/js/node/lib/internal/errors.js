@@ -309,5 +309,6 @@ E('ERR_BUFFER_TOO_LARGE', 'Cannot create a Buffer larger than %s bytes', RangeEr
 E('ERR_TRAILING_JUNK_AFTER_STREAM_END',
   'Trailing junk found after the end of the compressed stream', TypeError);
 E('ERR_ZSTD_INVALID_PARAM', '%s is not a valid zstd parameter', RangeError);
+E('ERR_USE_AFTER_CLOSE', '%s was closed');
 
 module.exports = { codes, E, describeReceived };

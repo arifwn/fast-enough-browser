@@ -1,0 +1,14 @@
+{
+  "typing": {"mode": "state", "keys": ["hello", "\u001b[D", "\u001b[D", "X", "\u001b[H", "Y", "\u0005", "\u007f", "\u0001", "\u001b[3~", "\u001b[C", "\u0006", "\u0002", "\u001b[F", "!", "\r", "quit\r"]},
+  "kill": {"mode": "state", "keys": ["one two three", "\u0017", "\u0019", "\u001bb", "\u001bf", "\u001bb", "\u001bd", "\u0001", "\u001bf", "\u000b", "\u0019", "\u0015", "\u0019", "\u001b\u007f", "\r", "quit\r"]},
+  "history": {"mode": "plain", "keys": ["one\r", "two\r", "other\r", "\u001b[A", "\u001b[A", "\u001b[B", "\r", "o", "\u001b[A", "\u001b[A", "\u001b[B", "\u001b[B", "\r", "\u0015", "\u0010", "\u000e", "quit\r"]},
+  "complete": {"mode": "complete", "keys": ["a", "\t", "\t", "\t", "r", "\t", "\r", "ban", "\t", "\t", "\t", "\r", "zz", "\t", "\t", "\r", "quit\r"]},
+  "complete-async": {"mode": "complete-async", "keys": ["ap", "\t", "\t", "\r", "quit\r"]},
+  "wide": {"mode": "state", "columns": 12, "keys": ["日本語", "\u001b[D", "a", "\u007f", "\u007f", "😀é", "abcdefghij", "klm", "\u0001", "\u001b[C", "\u001b[3~", "\u0005", "\r", "quit\r"]},
+  "paste": {"mode": "plain", "keys": ["a\rb\r\nc\td\r", "quit\r"]},
+  "interrupt": {"mode": "plain", "keys": ["abc", "\u0003"]},
+  "sigint": {"mode": "sigint", "keys": ["abc", "\u0003", "\u0003"]},
+  "end": {"mode": "plain", "keys": ["ab", "\u0001", "\u0004", "\u0004", "\u0004"]},
+  "question": {"mode": "question", "keys": ["bob\r", "carl\r", "quit\r"]},
+  "clear": {"mode": "plain", "keys": ["abc", "\u000c", "\u001b", "d\r", "quit\r"]}
+}
