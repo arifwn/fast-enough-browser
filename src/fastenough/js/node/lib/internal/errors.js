@@ -226,4 +226,32 @@ E('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor', TypeError);
 E('ERR_INCOMPATIBLE_OPTION_PAIR',
   'Option "%s" cannot be used in combination with option "%s"', TypeError);
 
+// js-node-streams.
+E('ERR_ABORTED', 'The operation was aborted');
+E('ERR_METHOD_NOT_IMPLEMENTED', 'The %s method is not implemented');
+E('ERR_MISSING_ARGS', (...args) => {
+  let msg = 'The ';
+  const len = args.length;
+  const wrap = (a) => `"${a}"`;
+  if (len === 1) {
+    msg += `${wrap(args[0])} argument`;
+  } else if (len === 2) {
+    msg += `${wrap(args[0])} and ${wrap(args[1])} arguments`;
+  } else {
+    msg += `${args.slice(0, -1).map(wrap).join(', ')}, and ${wrap(args[len - 1])} arguments`;
+  }
+  return `${msg} must be specified`;
+}, TypeError);
+E('ERR_MULTIPLE_CALLBACK', 'Callback called multiple times');
+E('ERR_STREAM_ALREADY_FINISHED',
+  'Cannot call %s after a stream was finished');
+E('ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable');
+E('ERR_STREAM_DESTROYED', 'Cannot call %s after a stream was destroyed');
+E('ERR_STREAM_NULL_VALUES', 'May not write null values to stream', TypeError);
+E('ERR_STREAM_PREMATURE_CLOSE', 'Premature close');
+E('ERR_STREAM_PUSH_AFTER_EOF', 'stream.push() after EOF');
+E('ERR_STREAM_UNSHIFT_AFTER_END_EVENT', 'stream.unshift() after end event');
+E('ERR_STREAM_WRAP', 'Stream has StringDecoder set or is in objectMode');
+E('ERR_STREAM_WRITE_AFTER_END', 'write after end');
+
 module.exports = { codes, E, describeReceived };
