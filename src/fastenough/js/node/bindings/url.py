@@ -1476,6 +1476,23 @@ def create(runtime: Runtime) -> js.Object:
                 out.append(chr(b))
         return "".join(out)
 
+    def is_detached_buffer(buf: Any) -> bool:
+        if not isinstance(buf, js.Object):
+            return False
+        try:
+            return realm.is_detached_buffer(buf)
+        except TypeError:
+            return False
+
+    def clone_array_buffer(buf: Any) -> js.Object:
+        view = realm.buffer_view(buf)
+        resizable = bool(buf.get("resizable"))
+        max_len = int(buf.get("maxByteLength")) if resizable else None
+        return realm.create_array_buffer(bytes(view), max_byte_length=max_len)
+
+    def detach_array_buffer(buf: Any) -> None:
+        realm.detach_array_buffer(buf)
+
     binding.set("parse", realm.host_function(parse, "parse", 2))
     binding.set("canParse", realm.host_function(can_parse, "canParse", 2))
     binding.set(
@@ -1497,4 +1514,16 @@ def create(runtime: Runtime) -> js.Object:
         "toFileURLBuffer", realm.host_function(to_file_url_buffer, "toFileURLBuffer", 1)
     )
     binding.set("encodeFsPath", realm.host_function(encode_fs_path, "encodeFsPath", 1))
+    binding.set(
+        "isDetachedBuffer",
+        realm.host_function(is_detached_buffer, "isDetachedBuffer", 1),
+    )
+    binding.set(
+        "cloneArrayBuffer",
+        realm.host_function(clone_array_buffer, "cloneArrayBuffer", 1),
+    )
+    binding.set(
+        "detachArrayBuffer",
+        realm.host_function(detach_array_buffer, "detachArrayBuffer", 1),
+    )
     return binding

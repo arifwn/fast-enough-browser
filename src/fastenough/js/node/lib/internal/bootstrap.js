@@ -112,6 +112,7 @@ const lazyGlobals = [
   ['EventTarget', 'internal/event_target', 'EventTarget'],
   ['AbortController', 'internal/abort_controller', 'AbortController'],
   ['AbortSignal', 'internal/abort_controller', 'AbortSignal'],
+  ['structuredClone', 'internal/structured_clone', 'structuredClone'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {
