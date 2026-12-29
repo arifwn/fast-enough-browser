@@ -1,0 +1,13 @@
+'use strict';
+const net = require('net');
+const socket = net.connect(Number(process.env.ECHO), '127.0.0.1');
+socket.on('connect', () => console.log('not here'));
+socket.on('error', () => console.log('not here'));
+socket.on('finish', () => console.log('finish'));
+socket.on('close', (hadError) => console.log('close', hadError));
+socket.write('data', (error) => console.log('write', error && error.code));
+socket.destroy();
+console.log(socket.destroyed, socket.connecting, socket.readyState);
+socket.write('more', (error) => console.log('after', error && error.code));
+socket.on('error', () => {});
+process.on('exit', () => console.log('exit'));

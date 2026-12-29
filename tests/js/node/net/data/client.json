@@ -1,0 +1,18 @@
+{
+ "backpressure": "write false\ntrue true true\ndrain 0\nwritten\npeer got 8388608 true\nclose\n",
+ "before_connect": "8 8\ntwo written\nend callback\none two three 13 13\nEPIPE This socket has been ended by the other party\n",
+ "connect_forms": "0 form 0 undefined\n1 form 1 undefined\n2 form 2 undefined\n3 form 3 undefined\n4 form 4 5000\n5 form 5 undefined\n6 form 6 undefined\n",
+ "cork": "writev 3\nabc\n",
+ "destroy_connecting": "true false closed\nafter ERR_STREAM_DESTROYED\nclose false\nwrite ERR_SOCKET_CLOSED_BEFORE_CONNECTION\nexit\n",
+ "destroy_error": "true closed\nwritten\nerror mine\nclose true\n",
+ "echo_1m": "true true opening undefined {}\n1048576 opening\ncallback false false readOnly\n127.0.0.1 IPv4 127.0.0.1 IPv4 number true\n[\"address\",\"family\",\"port\"]\nconnect\nready\nfinish\nend true\nclose false 1048576 1048576 closed true true 127.0.0.1\n",
+ "half_open_false": "data hello\nend false writeOnly\nfinish closed\nclose false\npeer received \"early\"\n",
+ "half_open_true": "data hello\nend false writeOnly\nwrite true\nfinish closed\nclose false\npeer received \"late goodbye\"\n",
+ "refused": "connect ENOENT /nonexistent/socket -2 [\"errno\",\"code\",\"syscall\",\"address\"]\nconnect ECONNREFUSED 127.0.0.1:1 -111 ECONNREFUSED connect 127.0.0.1 1 [\"errno\",\"code\",\"syscall\",\"address\",\"port\"]\ntrue false closed\nclose true\nwrite ERR_SOCKET_CLOSED_BEFORE_CONNECTION\n",
+ "reset": "error read ECONNRESET ECONNRESET read\nclose true\n",
+ "reset_and_destroy": "false true\nERR_SOCKET_CLOSED Socket is closed\nclose false\nfinish\nsoon closed 3\n",
+ "timeout": "ERR_INVALID_ARG_TYPE The \"msecs\" argument must be of type number. Received type string ('1')\nERR_OUT_OF_RANGE The value of \"msecs\" is out of range. It must be a non-negative finite number. Received -1\nERR_OUT_OF_RANGE The value of \"msecs\" is out of range. It must be a non-negative finite number. Received NaN\nERR_OUT_OF_RANGE The value of \"msecs\" is out of range. It must be a non-negative finite number. Received Infinity\ncallback\ntimeout true 100 false\n0 1\n0\nclose false\n",
+ "unix": "connected {} undefined undefined\nover a pipe\nclose false\n",
+ "unref": "connected\nsecond\nexit false\n",
+ "utf8_split": "\"a\"\n\"\u20acb\"\nend\n"
+}

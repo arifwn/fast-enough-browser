@@ -265,4 +265,18 @@ E('ERR_INVALID_URI', 'URI malformed', URIError);
 E('ERR_ARG_NOT_ITERABLE', '%s must be iterable', TypeError);
 E('ERR_EVENT_RECURSION', 'The event "%s" is already being dispatched');
 
+// js-node-net.
+E('ERR_SOCKET_BAD_PORT', (name, port, allowZero = true) =>
+  `${name} should be ${allowZero ? '>=' : '>'} 0 and < 65536.` +
+  `${describeReceived(port)}.`, RangeError);
+E('ERR_INVALID_IP_ADDRESS', 'Invalid IP address: %s', TypeError);
+E('ERR_INVALID_ADDRESS_FAMILY', (family, host, port) =>
+  `Invalid address family: ${family} ${host}:${port}`, RangeError);
+E('ERR_SOCKET_CLOSED', 'Socket is closed');
+E('ERR_SOCKET_CLOSED_BEFORE_CONNECTION',
+  'Socket closed before the connection was established');
+E('ERR_SERVER_ALREADY_LISTEN',
+  'Listen method has been called more than once without closing.');
+E('ERR_SERVER_NOT_RUNNING', 'Server is not running.');
+
 module.exports = { codes, E, describeReceived };
