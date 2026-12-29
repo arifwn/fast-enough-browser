@@ -638,7 +638,6 @@ This part is in the engine (`runtime/error_stack.py` and `builtins/error.py`), s
 
 Differences from Node 26.15.0:
 
-- `-e` and `-p` code does not have the built-in modules as globals (`fs`, `path`, ...; Node defines them, and there the bare name `crypto` is the module while `globalThis.crypto` stays Web Crypto). The REPL has them.
 - No `Error.prepareStackTrace` and no CallSite objects.
 - No frames of built-ins (`at Array.map (<anonymous>)`, `at gen.next (<anonymous>)`), no `at async f` frames of awaiting async functions, no `[as name]`, and `eval` and `Function` code is named by its script URL without `eval at ...`.
 - V8 infers a name for a function from what it is assigned to (`Foo.prototype.run = function () {}` gives `at Foo.run`); here it is `at Foo.<anonymous>`.
@@ -755,6 +754,21 @@ Known differences from Node 26.15.0:
 - **Size limits**: an XOF output above 2^29 - 1 bytes, a derived key above 1 GiB and `scrypt` parameters needing more than 2 GiB throw a `RangeError`; `randomBytes` is bounded by the agent's memory limit.
 - **Errors of `getRandomValues`**: there is no `DOMException` global, so `TypeMismatchError` and `QuotaExceededError` have Node's names, messages and codes but are plain `Error` subclasses.
 - **The `crypto` global**: it is not enumerable and can be assigned (Node's is an enumerable getter without a setter). Under `-e` and `-p` it is the Web Crypto object, where Node gives the module; in the REPL it is the module, where Node gives the Web Crypto object.
+
+## js.node: URL, events, abort and structuredClone
+
+- **WHATWG `URL` and `URLSearchParams`** (`lib/internal/url.js`, `bindings/url.py`, registered in `lazyGlobals` and re-exported by `lib/url.js`): implements the WHATWG URL Standard parser, serializer, state-override setters, UTS #46 nontransitional IDNA, `URL.parse`, `URL.canParse`, `URL.createObjectURL` / `URL.revokeObjectURL`, `URLSearchParams` (string, sequence of pairs, record, and live `URL.searchParams` synchronization, plus `size`, `delete(name, value)`, `has(name, value)`, `sort`, iteration, and `util.inspect`). Passes all 987 cases of WPT `urltestdata.json`, all 284 cases of `setters_tests.json`, and all WPT `urlsearchparams-*.any.js` tests except the `FormData` case.
+- **`url` and `querystring`** (`lib/url.js`, `lib/querystring.js`): `url.parse` (with one-time `DEP0169`), `url.format` (legacy objects, strings, and WHATWG `URL` with `auth`/`fragment`/`search`/`unicode`), `url.resolve`, `url.resolveObject`, `Url`, `domainToASCII`, `domainToUnicode`, `fileURLToPath`, `fileURLToPathBuffer`, `pathToFileURL`, and `urlToHttpOptions`; `querystring.parse`/`decode`, `stringify`/`encode`, `escape`, `unescape`, and `unescapeBuffer`.
+- **`DOMException`, `Event`, `CustomEvent`, `EventTarget`, `AbortController`, and `AbortSignal`** (`lib/internal/web/dom_exception.js`, `lib/internal/event_target.js`, `lib/internal/abort_controller.js`, registered in `lazyGlobals`): `DOMException` with all 25 legacy constants and code mappings; `Event` and `CustomEvent`; `EventTarget` (`once`, `passive`, `capture`, `signal`, `handleEvent` listener objects, next-tick reporting of thrown listener errors); `AbortController` and `AbortSignal` (`abort`, `timeout` via unref'd timers, `any`, `throwIfAborted`, `onabort`).
+- **`structuredClone`** (`lib/internal/structured_clone.js`, registered in `lazyGlobals`): iterative explicit-stack HTML structured clone in JS over `js.api`'s intrinsics and `ArrayBuffer` helpers (`bindings/url.py`), supporting primitives, wrapper objects, `Date`, `RegExp`, `ArrayBuffer` (including resizable buffers and `transfer` detachment), typed arrays, `DataView`, `Map`, `Set`, `Array` with holes, plain objects, `Error` subtypes and `DOMException`, cycles, and `DataCloneError`.
+- **Built-in module globals in `-e`, `-p`, and the REPL** (`Runtime.define_builtin_globals` in `js/node/runtime.py`, shared with `js/node/repl.py`): lazy non-enumerable getters on `globalThis` for `-e`, `-p`, `--input-type=module -e`, and the REPL (not files or stdin), with bare `crypto` in classic `-e`/`-p` bound to the `crypto` module while `globalThis.crypto` remains Web Crypto.
+
+Known differences from Node 26.15.0:
+
+- **`URL` and `url`**: `URLPattern` is omitted; `URL.createObjectURL` throws `ERR_INVALID_ARG_TYPE` (no `Blob`). `url.parse` error messages for `url.format` / `urlToHttpOptions` reflect base `ERR_INVALID_ARG_TYPE` formatting. `bindings/url.py` implements WHATWG URL parsing independently of `fastenough.utils.url`.
+- **`EventTarget`, `DOMException`, and `AbortSignal`**: `EventTarget` keeps `currentTarget`, `eventPhase`, and `composedPath()` active across every listener during `dispatchEvent` as the WHATWG DOM Standard specifies (Node 26 resets `currentTarget` after the first listener); `events.on` is not in `lib/events.js`, and `lib/events.js`'s `validateAbortSignal` uses `instanceof globalThis.AbortSignal` when present rather than duck-typing; `QuotaExceededError` is not a separate global subclass (affecting `crypto.getRandomValues` when `DOMException` is present).
+- **`structuredClone`**: uses an explicit work stack so a 100,000-deep object succeeds where Node throws `RangeError: Maximum call stack size exceeded`. `Proxy` objects cannot be distinguished from their targets through `js.api`, so a proxy to a cloneable target clones as that target instead of throwing `DataCloneError`. `AggregateError` clones as `Error` without `errors`, and `SharedArrayBuffer` does not exist.
+- **`-e` / `-p` built-in globals**: reading an unimplemented built-in module global (such as `zlib`) throws `ERR_NOT_SUPPORTED_YET` when its getter runs; in the REPL, `crypto` is now Web Crypto (matching Node 26, superseding the older note under `crypto` above).
 
 ## Current state
 

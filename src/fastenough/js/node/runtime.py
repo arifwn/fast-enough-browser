@@ -26,7 +26,9 @@ code units; a lone surrogate stays one), and numbers as ``float``.
 from __future__ import annotations
 
 import importlib
+import json
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from importlib.resources import files
@@ -75,6 +77,35 @@ _EVAL_GLOBALS = """(requireBuiltin, name) => {
   }
   define('__filename', name);
   define('__dirname', '.');
+}
+"""
+
+_CRYPTO_WORD = re.compile(r"\bcrypto\b")
+
+_BUILTIN_GLOBALS_JS = """(requireBuiltin, builtinModules) => {
+  const define = Object.defineProperty;
+  for (const name of builtinModules) {
+    if (name.includes('/') || name === 'module' ||
+        name === 'process' || name === 'console' || name === 'crypto') {
+      continue;
+    }
+    define(globalThis, name, {
+      configurable: true,
+      enumerable: false,
+      get() {
+        const value = requireBuiltin(name);
+        define(globalThis, name, {
+          configurable: true, enumerable: false, writable: true, value,
+        });
+        return value;
+      },
+      set(value) {
+        define(globalThis, name, {
+          configurable: true, enumerable: false, writable: true, value,
+        });
+      },
+    });
+  }
 }
 """
 
@@ -231,12 +262,19 @@ class Runtime:
             if input_type == "module":
                 if printing:
                     raise self.esm_loader.cannot_print()
+                if url != "[stdin]":
+                    self.define_builtin_globals()
                 self.esm_loader.run_eval(
                     self.esm_loader.compile(self.esm_loader.eval_url(), source)
                 )
                 return js.Undefined
+            is_eval = url != "[stdin]"
             self._define_eval_globals(url)
+            if is_eval:
+                self.define_builtin_globals()
             try:
+                if is_eval and _CRYPTO_WORD.search(source):
+                    return self._eval_with_crypto(source, url=url, printing=printing)
                 return self.realm.evaluate_script(source, url=url)
             except js.ThrownError as error:
                 module = None
@@ -390,6 +428,45 @@ class Runtime:
 
     def _import_meta(self, module: js.Module) -> dict[str, Any]:
         return self.esm_loader.import_meta(module)
+
+    # Built-in globals for -e/-p and REPL (js-node-web) ----------------
+
+    def define_builtin_globals(self) -> None:
+        """Define lazy non-enumerable built-in module globals on ``globalThis``,
+        leaving ``globalThis.crypto`` as the Web Crypto object.
+        """
+        define = self.realm.evaluate_script(
+            _BUILTIN_GLOBALS_JS, url="node:internal/builtin_globals"
+        )
+        self.realm.call(
+            define,
+            None,
+            self._internal.get("requireBuiltin"),
+            self._internal.get("builtinModules"),
+        )
+
+    def _eval_with_crypto(self, source: str, *, url: str, printing: bool) -> Any:
+        """Evaluate ``-e`` / ``-p`` code with bare ``crypto`` bound to the
+        ``crypto`` module while ``globalThis.crypto`` remains Web Crypto.
+        """
+        if printing:
+            try:
+                fn = self.compile_function(
+                    f"return (\n{source}\n)", url=url, parameters=["crypto"]
+                )
+            except js.ThrownError as error:
+                if error.name != "SyntaxError":
+                    raise
+                fn = self.compile_function(
+                    f"return eval({json.dumps(source)})",
+                    url=url,
+                    parameters=["crypto"],
+                )
+        else:
+            fn = self.compile_function(
+                f"{{{source}\n}}", url=url, parameters=["crypto"]
+            )
+        return self.realm.call(fn, None, self.require_builtin("crypto"))
 
 
 def host_function(
