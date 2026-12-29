@@ -8,7 +8,9 @@ JS holds a socket as a number. Every socket has one JS function,
 * ``('read', ArrayBuffer | undefined, status)``: data, or the end of the
   stream (``undefined``), or a failed read (``status < 0``);
 * ``('wrote', undefined, status)``: the queued rest of a write is gone, or
-  failed.
+  failed;
+* ``('connection', number, status)``: a server accepted a socket, which has
+  no function until ``setHandler``.
 
 ``status`` is ``0`` or a negated errno, as libuv's. Functions that can fail at
 once return such a number and never call ``onEvent`` themselves.
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
 __all__ = ["create"]
 
 _READ_SIZE = 64 * 1024
+#: Connections accepted in one turn, so that a flood cannot stall the loop.
+_ACCEPTS = 1024
 #: ``send`` must report a broken pipe as an error, never as ``SIGPIPE``.
 _SEND_FLAGS = getattr(socket, "MSG_NOSIGNAL", 0)
 _FAMILIES = {4: socket.AF_INET, 6: socket.AF_INET6}
@@ -68,6 +72,7 @@ class _Socket:
         "handler",
         "io",
         "listening",
+        "path",
         "pending",
         "reading",
         "ref",
@@ -80,6 +85,8 @@ class _Socket:
         self.io: Any = None
         self.connecting = False
         self.listening = False
+        #: The file of a Unix server.
+        self.path: str | None = None
         self.reading = False
         #: What is left of the write in flight.
         self.pending: memoryview | None = None
@@ -114,6 +121,8 @@ class _Sockets:
         self.open: set[socket.socket] = set()
         self.paths: set[str] = set()
         weakref.finalize(runtime, _close_all, self.open, self.paths)
+        #: A descriptor to give up when a server has none left to accept with.
+        self.spare = -1
 
     def add(self, handler: Any = None) -> int:
         self.last += 1
@@ -172,8 +181,45 @@ class _Sockets:
             elif entry.pending is not None:
                 self.flush(entry)
         # A callback may have closed the socket or paused it.
-        if mask & selectors.EVENT_READ and entry.sock is not None and entry.reading:
-            self.read(entry)
+        if mask & selectors.EVENT_READ and entry.sock is not None:
+            if entry.listening:
+                self.accept(entry)
+            elif entry.reading:
+                self.read(entry)
+
+    def accept(self, entry: _Socket) -> None:
+        for _ in range(_ACCEPTS):
+            if not entry.listening:  # a listener closed the server
+                return
+            assert entry.sock is not None
+            try:
+                sock, _address = entry.sock.accept()
+            except BlockingIOError:
+                return
+            except OSError as error:
+                if error.errno in (errno_codes.EMFILE, errno_codes.ENFILE):
+                    self.shed(entry.sock)
+                self.emit(entry, "connection", js.Undefined, _status(error))
+                return
+            sock.setblocking(False)
+            self.open.add(sock)
+            number = self.add()
+            self.table[number].sock = sock
+            self.emit(entry, "connection", float(number), 0.0)
+
+    def shed(self, listener: socket.socket) -> None:
+        """Accept and close one connection, as libuv does when there is no
+        descriptor left, so that the listener does not stay readable.
+        """
+        if self.spare < 0:
+            return
+        os.close(self.spare)
+        self.spare = -1
+        try:
+            listener.accept()[0].close()
+            self.spare = os.open(os.devnull, os.O_RDONLY)
+        except OSError:
+            pass
 
     def connected(self, entry: _Socket) -> None:
         assert entry.sock is not None
@@ -238,6 +284,13 @@ class _Sockets:
                 )
             except OSError:
                 pass
+        if entry.path is not None:
+            # libuv removes a Unix server's file when it closes it.
+            self.paths.discard(entry.path)
+            try:
+                os.unlink(entry.path)
+            except OSError:
+                pass
         self.open.discard(sock)
         sock.close()
 
@@ -289,6 +342,40 @@ def create(runtime: Runtime) -> js.Object:
         entry.connecting = True
         sockets.watch(entry)
         return 0.0
+
+    def listen(
+        number: Any, family: Any, host: Any, port: Any, backlog: Any, only6: Any
+    ) -> float:
+        entry = sockets.get(number)
+        try:
+            if int(family) == 0:  # a Unix socket
+                sock = sockets.make(entry, socket.AF_UNIX)
+                path = sockets.path(str(host))
+                sock.bind(path)
+                entry.path = path
+                sockets.paths.add(path)
+            else:
+                sock = sockets.make(entry, _FAMILIES[int(family)])
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if int(family) == 6:
+                    sock.setsockopt(
+                        socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, bool(only6)
+                    )
+                sock.bind((str(host), int(port)))
+            sock.listen(int(backlog))
+        except OSError as error:
+            # libuv says EACCES for a missing directory.
+            if int(family) == 0 and error.errno == errno_codes.ENOENT:
+                return float(-errno_codes.EACCES)
+            return _status(error)
+        if sockets.spare < 0:
+            sockets.spare = os.open(os.devnull, os.O_RDONLY)
+        entry.listening = True
+        sockets.watch(entry)
+        return 0.0
+
+    def set_handler(number: Any, handler: Any) -> None:
+        sockets.get(number).handler = handler
 
     def read_start(number: Any) -> None:
         entry = sockets.get(number)
@@ -393,6 +480,8 @@ def create(runtime: Runtime) -> js.Object:
         (open_fd, "open"),
         (bind, "bind"),
         (connect, "connect"),
+        (listen, "listen"),
+        (set_handler, "setHandler"),
         (read_start, "readStart"),
         (read_stop, "readStop"),
         (write, "write"),

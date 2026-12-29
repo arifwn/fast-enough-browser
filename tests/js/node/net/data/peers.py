@@ -114,6 +114,7 @@ def peers() -> Iterator[dict[str, str]]:
         path = os.path.join(directory, "echo.sock")
         start(socket.AF_UNIX, path, _echo)
         env["UNIX"] = path
+        env["DIR"] = directory
         try:
             yield env
         finally:

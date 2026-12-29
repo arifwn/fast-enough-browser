@@ -8,6 +8,8 @@ import json
 import os
 import runpy
 import subprocess
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -15,8 +17,13 @@ HERE = Path(__file__).parent
 
 def main() -> None:
     peers = runpy.run_path(str(HERE / "peers.py"))["peers"]
+    for kind in sys.argv[1:] or ["client", "server"]:
+        record(peers, kind)
+
+
+def record(peers: Callable, kind: str) -> None:
     results = {}
-    for program in sorted((HERE / "client").glob("*.js")):
+    for program in sorted((HERE / kind).glob("*.js")):
         with peers() as env:
             done = subprocess.run(
                 ["node", str(program)],
@@ -27,7 +34,7 @@ def main() -> None:
                 check=True,
             )
         results[program.stem] = done.stdout
-    (HERE / "client.json").write_text(
+    (HERE / f"{kind}.json").write_text(
         json.dumps(results, indent=1) + "\n", encoding="utf-8"
     )
 

@@ -2,22 +2,25 @@
 'use strict';
 
 const Duplex = require('internal/streams/duplex');
+const EventEmitter = require('events');
 const { Buffer } = require('buffer');
 const { codes } = require('internal/errors');
 const { nextTick } = require('process');
 const { setImmediate, setTimeout, clearTimeout } = require('timers');
 const {
-  errnoException, hostPortException, missingOneOf,
+  errnoException, hostPortException, invalidOptions, missingOneOf,
+  uvException,
 } = require('internal/net/errors');
 const { isIP, isIPv4, isIPv6 } = require('internal/net/ip');
 const {
   timerDuration, validateFunction, validateNumber, validatePort,
   validateString,
 } = require('internal/net/validate');
+const { validateAbortSignal } = require('internal/validators');
 const binding = internalBinding('tcp');
 
 const {
-  Array, Boolean, Number, Object, Reflect, Symbol, Error,
+  Array, Boolean, Number, Object, Promise, Reflect, Symbol, Error,
 } = globalThis;
 
 const kTimeout = Symbol('kTimeout');
@@ -35,14 +38,20 @@ const kNormalized = Symbol('normalizedArgs');
 
 // The socket's end of the binding.
 class Handle {
-  constructor(socket) {
+  constructor(socket, accepted) {
     this.reading = false;
-    this.id = binding.create((kind, value, status) => {
+    const onEvent = (kind, value, status) => {
       if (socket._handle !== this) return;
       if (kind === 'read') onRead(socket, value, status);
       else if (kind === 'wrote') onWrote(socket, status);
       else if (kind === 'connect') socket._connected(status);
-    });
+    };
+    if (accepted === undefined) {
+      this.id = binding.create(onEvent);
+    } else {
+      this.id = accepted;
+      binding.setHandler(accepted, onEvent);
+    }
     if (socket[kRef] === false) binding.ref(this.id, false);
   }
 }
@@ -123,8 +132,14 @@ function Socket(options) {
   });
   this.on('end', onReadableStreamEnd);
 
-  if (options.handle) {
-    this._handle = options.handle(this);
+  if (options.accepted !== undefined) {
+    this._handle = new Handle(this, options.accepted);
+    if (this[kNoDelay]) binding.setNoDelay(this._handle.id, true);
+    if (this[kKeepAlive]) {
+      binding.setKeepAlive(this._handle.id, true, this[kKeepAliveDelay]);
+    }
+    if (options.pauseOnCreate) this._readableState.flowing = false;
+    else this.read(0);
   } else if (options.fd !== undefined) {
     validateNumber(options.fd, 'options.fd');
     this._handle = new Handle(this);
@@ -618,6 +633,271 @@ Object.defineProperties(Socket.prototype, {
   }),
 });
 
+// Servers --------------------------------------------------------------
+
+function Server(options, connectionListener) {
+  if (!(this instanceof Server)) return new Server(options, connectionListener);
+  Reflect.apply(EventEmitter, this, []);
+  if (typeof options === 'function') {
+    connectionListener = options;
+    options = {};
+  } else if (options == null || typeof options === 'object') {
+    options = { ...options };
+  } else {
+    throw new codes.ERR_INVALID_ARG_TYPE('options', 'Object', options);
+  }
+  if (typeof connectionListener === 'function') {
+    this.on('connection', connectionListener);
+  }
+  if (options.keepAliveInitialDelay !== undefined) {
+    validateNumber(options.keepAliveInitialDelay,
+                   'options.keepAliveInitialDelay');
+  }
+  this._connections = 0;
+  this._handle = null;
+  this._unref = false;
+  this._pipeName = undefined;
+  this._connectionKey = undefined;
+  this._listeningId = 1;
+  this.allowHalfOpen = Boolean(options.allowHalfOpen);
+  this.pauseOnConnect = Boolean(options.pauseOnConnect);
+  this.noDelay = Boolean(options.noDelay);
+  this.keepAlive = Boolean(options.keepAlive);
+  this.keepAliveInitialDelay = ~~(options.keepAliveInitialDelay / 1000);
+  this.highWaterMark = options.highWaterMark;
+}
+
+Object.setPrototypeOf(Server.prototype, EventEmitter.prototype);
+Object.setPrototypeOf(Server, EventEmitter);
+
+Server.prototype.listen = function listen(...args) {
+  const [options, callback] = normalizeArgs(args);
+  if (this._handle) throw new codes.ERR_SERVER_ALREADY_LISTEN();
+  if (callback !== null) this.once('listening', callback);
+  const backlogArg = toNumber(args.length > 1 && args[1]) ||
+                     toNumber(args.length > 2 && args[2]);
+  let { port } = options;
+  if (args.length === 0 || typeof args[0] === 'function' ||
+      (port === undefined && 'port' in options) || port === null) {
+    port = 0;
+  }
+  if (options.signal !== undefined) listenSignal(this, options.signal);
+  if (typeof port === 'number' || typeof port === 'string') {
+    validatePort(port, 'options.port');
+    const backlog = options.backlog || backlogArg;
+    if (options.host) {
+      lookupAndListen(this, port | 0, options.host, backlog, options.ipv6Only);
+    } else {
+      setupListen(this, null, port | 0, 4, backlog, options.ipv6Only);
+    }
+  } else if (options.path && isPipeName(options.path)) {
+    this._pipeName = options.path;
+    setupListen(this, options.path, -1, 0, options.backlog || backlogArg);
+  } else if (!('port' in options) && !('path' in options)) {
+    throw invalidOptions(options, 'must have the property "port" or "path"');
+  } else {
+    throw invalidOptions(options);
+  }
+  return this;
+};
+
+function listenSignal(server, signal) {
+  validateAbortSignal(signal, 'options.signal');
+  const onAbort = () => server.close();
+  if (signal.aborted) {
+    nextTick(onAbort);
+  } else {
+    signal.addEventListener('abort', onAbort, { once: true });
+    server.once('close', () => signal.removeEventListener('abort', onAbort));
+  }
+}
+
+function lookupAndListen(server, port, host, backlog, ipv6Only) {
+  const id = server._listeningId;
+  const listen = (address, family) => {
+    // `close` or another `listen` came first.
+    if (id !== server._listeningId || server._handle) return;
+    setupListen(server, address, port, family, backlog, ipv6Only);
+  };
+  const family = isIP(host);
+  if (family) {
+    nextTick(listen, host, family);
+  } else if (host === 'localhost') {
+    nextTick(listen, '127.0.0.1', 4);
+  } else {
+    throw new codes.ERR_NOT_SUPPORTED_YET('Listening on a host name');
+  }
+}
+
+// `family` is 4, 6, or 0 for a Unix socket; no address is every address.
+function setupListen(server, address, port, family, backlog, ipv6Only) {
+  const handle = new ServerHandle(server);
+  const length = backlog || 511;
+  let status;
+  if (address === null) {
+    address = '::';
+    family = 6;
+    status = binding.listen(handle.id, 6, '::', port, length, ipv6Only);
+    const code = status < 0 ? binding.errorName(status) : '';
+    if (code === 'EAFNOSUPPORT' || code === 'EADDRNOTAVAIL') {
+      binding.close(handle.id);
+      handle.open();
+      address = '0.0.0.0';
+      family = 4;
+      status = binding.listen(handle.id, 4, address, port, length, false);
+    }
+  } else {
+    status = binding.listen(handle.id, family, address, port, length,
+                            ipv6Only);
+  }
+  if (status < 0) {
+    binding.close(handle.id);
+    const error = uvException(status, 'listen', address, port);
+    nextTick(emitErrorNT, server, error);
+    return;
+  }
+  server._handle = handle;
+  server._connectionKey = `${family || -1}:${address}:${port}`;
+  if (server._unref) binding.ref(handle.id, false);
+  nextTick(emitListeningNT, server);
+}
+
+class ServerHandle {
+  constructor(server) {
+    this.server = server;
+    this.open();
+  }
+
+  open() {
+    this.id = binding.create((kind, value, status) => {
+      if (this.server._handle === this) {
+        onConnection(this.server, value, status);
+      } else if (status === 0) {
+        binding.close(value);
+      }
+    });
+  }
+}
+
+function emitErrorNT(server, error) {
+  server.emit('error', error);
+}
+
+function emitListeningNT(server) {
+  if (server._handle) server.emit('listening');
+}
+
+function emitCloseNT(server) {
+  server.emit('close');
+}
+
+function onConnection(server, id, status) {
+  if (status < 0) {
+    server.emit('error', errnoException(status, 'accept'));
+    return;
+  }
+  if (server.maxConnections != null &&
+      server._connections >= server.maxConnections) {
+    const local = binding.name(id, false);
+    const remote = binding.name(id, true);
+    binding.close(id);
+    server.emit('drop', local === undefined ? undefined : {
+      localAddress: local[0],
+      localPort: local[2],
+      localFamily: local[1],
+      remoteAddress: remote?.[0],
+      remotePort: remote?.[2],
+      remoteFamily: remote?.[1],
+    });
+    return;
+  }
+  const socket = new Socket({
+    accepted: id,
+    allowHalfOpen: server.allowHalfOpen,
+    pauseOnCreate: server.pauseOnConnect,
+    noDelay: server.noDelay,
+    keepAlive: server.keepAlive,
+    keepAliveInitialDelay: server.keepAliveInitialDelay * 1000,
+    highWaterMark: server.highWaterMark,
+  });
+  server._connections++;
+  socket.server = server;
+  socket._server = server;
+  server.emit('connection', socket);
+}
+
+Server.prototype.close = function close(callback) {
+  if (typeof callback === 'function') {
+    if (!this._handle) {
+      this.once('close', () => callback(new codes.ERR_SERVER_NOT_RUNNING()));
+    } else {
+      this.once('close', callback);
+    }
+  }
+  if (this._handle) {
+    binding.close(this._handle.id);
+    this._handle = null;
+  }
+  this._listeningId++;
+  this._emitCloseIfDrained();
+  return this;
+};
+
+Server.prototype._emitCloseIfDrained = function _emitCloseIfDrained() {
+  if (this._handle || this._connections) return;
+  nextTick(emitCloseNT, this);
+};
+
+Server.prototype.address = function address() {
+  if (this._handle && this._pipeName === undefined) {
+    const name = binding.name(this._handle.id, false);
+    if (name !== undefined) {
+      return { address: name[0], family: name[1], port: name[2] };
+    }
+  } else if (this._pipeName !== undefined) {
+    return this._pipeName;
+  }
+  return null;
+};
+
+Server.prototype.getConnections = function getConnections(callback) {
+  if (typeof callback === 'function') {
+    nextTick(callback, null, this._connections);
+  }
+  return this;
+};
+
+Server.prototype.ref = function ref() {
+  this._unref = false;
+  if (this._handle) binding.ref(this._handle.id, true);
+  return this;
+};
+
+Server.prototype.unref = function unref() {
+  this._unref = true;
+  if (this._handle) binding.ref(this._handle.id, false);
+  return this;
+};
+
+if (Symbol.asyncDispose !== undefined) {
+  Server.prototype[Symbol.asyncDispose] = function asyncDispose() {
+    if (!this._handle) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this.close((error) => (error ? reject(error) : resolve()));
+    });
+  };
+}
+
+Object.defineProperty(Server.prototype, 'listening', {
+  configurable: true,
+  enumerable: true,
+  get() { return Boolean(this._handle); },
+});
+
+function createServer(options, connectionListener) {
+  return new Server(options, connectionListener);
+}
+
 // The module -----------------------------------------------------------
 
 function createConnection(...args) {
@@ -632,9 +912,19 @@ module.exports = {
   _normalizeArgs: normalizeArgs,
   connect: createConnection,
   createConnection,
+  createServer,
   isIP,
   isIPv4,
   isIPv6,
+  Server,
   Socket,
   Stream: Socket,
 };
+
+for (const name of ['BlockList', 'SocketAddress']) {
+  Object.defineProperty(module.exports, name, {
+    configurable: true,
+    enumerable: true,
+    get() { throw new codes.ERR_NOT_SUPPORTED_YET(`net.${name}`); },
+  });
+}

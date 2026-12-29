@@ -16,6 +16,22 @@ function missingOneOf(...names) {
   return new MissingOneOf(names.map((name) => `"${name}"`).join(' or '));
 }
 
+// Node shows the value as `inspect` does, the shared entry as `String`.
+const invalidArgValue = codes.ERR_INVALID_ARG_VALUE;
+E('ERR_INVALID_ARG_VALUE', (name, value, reason) => {
+  const { inspect } = require('util');
+  let shown = inspect(value);
+  if (shown.length > 128) shown = `${shown.slice(0, 128)}...`;
+  const kind = name.includes('.') ? 'property' : 'argument';
+  return `The ${kind} '${name}' ${reason}. Received ${shown}`;
+}, TypeError);
+const InvalidOptions = codes.ERR_INVALID_ARG_VALUE;
+codes.ERR_INVALID_ARG_VALUE = invalidArgValue;
+
+function invalidOptions(value, reason = 'is invalid') {
+  return new InvalidOptions('options', value, reason);
+}
+
 // A failed call: `read ECONNRESET`.
 function errnoException(status, syscall) {
   const code = errorName(status);
@@ -59,5 +75,6 @@ function uvException(status, syscall, address, port) {
 }
 
 module.exports = {
-  errnoException, hostPortException, missingOneOf, uvException,
+  errnoException, hostPortException, invalidOptions, missingOneOf,
+  uvException,
 };
