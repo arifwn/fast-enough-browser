@@ -51,6 +51,12 @@ class ArrayObject(JSObject):
         return self._define(key, desc)
 
 
+# Ordinary but for ``define_own_property``, whose rules for indices
+# ``set_now`` follows.
+ArrayObject.plain_set = True
+ArrayObject.array_length = True
+
+
 def array_create(length: int, prototype: Any = None) -> ArrayObject:
     """``ArrayCreate`` (``sec-arraycreate``)."""
     if length > 0xFFFFFFFF:

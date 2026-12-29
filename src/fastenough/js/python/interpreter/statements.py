@@ -35,6 +35,7 @@ from .core import (
 from .expressions import evaluate_named
 from .functions import block_instantiation, declare_lexical
 from .patterns import bind
+from .quick import MISS, condition
 from .references import put_binding, resolve
 from .static import (
     block_declarations,
@@ -107,10 +108,40 @@ def _lexical_environment_of(name: str, cx: Any) -> Any:
 
 def _variable(node: Any, cx: Any) -> Any:
     """``sec-let-and-const-declarations-runtime-semantics-evaluation`` and
-    ``sec-variable-statement-runtime-semantics-evaluation``.
+    ``sec-variable-statement-runtime-semantics-evaluation``: at once while the
+    names are in declarative records and nothing runs JS, then a generator for
+    the rest.
     """
     var = node.kind == "var"
-    for declaration in node.declarations:
+    for index, declaration in enumerate(node.declarations):
+        target = declaration.id
+        if type(target) is not nodes.Identifier:
+            return _variable_from(node, cx, index)
+        name = target.name
+        init = declaration.init
+        if var:
+            if init is None:
+                continue
+            env = resolve(name, cx)
+            if env is None or type(env) is GeneratorType:
+                return _variable_from(node, cx, index)
+        else:
+            env = _lexical_environment_of(name, cx)
+        if env.runs_js:
+            return _variable_from(node, cx, index)
+        value = Undefined if init is None else condition(init, cx)
+        if value is MISS:
+            return _variable_from(node, cx, index)
+        if var:
+            env.set_mutable_binding(name, value, cx.strict)
+        else:
+            env.initialize_binding(name, value)
+    return None
+
+
+def _variable_from(node: Any, cx: Any, first: int) -> Any:
+    var = node.kind == "var"
+    for declaration in node.declarations[first:]:
         target = declaration.id
         init = declaration.init
         if type(target) is nodes.Identifier:
@@ -172,17 +203,51 @@ def _if_clause(node: Any, cx: Any) -> Any:
     return EVAL[type(node)](node, cx)
 
 
+#: Statements that evaluate no other statement, so that ``if`` may run one
+#: without a generator of its own.
+_ONE_STATEMENT = frozenset(
+    {
+        nodes.BreakStatement,
+        nodes.ContinueStatement,
+        nodes.ExpressionStatement,
+        nodes.ReturnStatement,
+        nodes.ThrowStatement,
+    }
+)
+
+
 def _if(node: Any, cx: Any) -> Any:
-    test = evaluate(node.test, cx)
-    if type(test) is GeneratorType:
-        test = yield test
+    test = condition(node.test, cx)
+    if test is MISS:
+        return _if_of(node, None, cx)
     branch = node.consequent if conversions.to_boolean(test) else node.alternate
     if branch is None:
         return Undefined
+    if type(branch) not in _ONE_STATEMENT:
+        return _if_of(node, branch, cx)
+    result = EVAL[type(branch)](branch, cx)
+    if type(result) is GeneratorType:
+        return _if_result(result)
+    return update_empty(result, Undefined)
+
+
+def _if_of(node: Any, branch: Any, cx: Any) -> Any:
+    """``branch`` is ``None`` while the test is still to be evaluated."""
+    if branch is None:
+        test = evaluate(node.test, cx)
+        if type(test) is GeneratorType:
+            test = yield test
+        branch = node.consequent if conversions.to_boolean(test) else node.alternate
+        if branch is None:
+            return Undefined
     result = _if_clause(branch, cx)
     if type(result) is GeneratorType:
         result = yield result
     return update_empty(result, Undefined)
+
+
+def _if_result(pending: Any) -> Any:
+    return update_empty((yield pending), Undefined)
 
 
 def _return(node: Any, cx: Any) -> Any:
@@ -413,7 +478,9 @@ def _for(node: Any, cx: Any, labels: frozenset[str]) -> Any:
                         if node.info is None:
                             node.info = creates_closures(node)
                         per_iteration = node.info
-                yield _variable(init, cx)
+                pending = _variable(init, cx)
+                if pending is not None:
+                    yield pending
             else:
                 result = evaluate(init, cx)
                 if type(result) is GeneratorType:
