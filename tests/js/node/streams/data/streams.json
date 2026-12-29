@@ -1,0 +1,526 @@
+{
+  "readableFlowingPushSync": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({\n      read() {\n        log.push('read');\n        this.push('a');\n        this.push('b');\n        this.push(null);\n      },\n      destroy(err, cb) { log.push('destroy:' + (err && err.message)); cb(err); }\n    });\n    r.on('data', c => log.push('data:' + c.toString()));\n    r.on('end', () => log.push('end:' + r.readableEnded));\n    r.on('close', () => log.push('close:' + r.closed));\n    process.nextTick(() => log.push('tick1'));\n    Promise.resolve().then(() => log.push('micro1'));\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "read",
+      "data:a",
+      "data:b",
+      "tick1",
+      "end:true",
+      "destroy:null",
+      "close:true",
+      "micro1"
+    ]
+  },
+  "readableFlowingPushAsync": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    let i = 0;\n    const r = new Readable({\n      read() {\n        log.push('read:' + i);\n        const n = ++i;\n        setImmediate(() => {\n          if (n <= 2) r.push('c' + n);\n          else r.push(null);\n        });\n      }\n    });\n    log.push('flowing0:' + r.readableFlowing);\n    r.on('data', c => log.push('data:' + c));\n    log.push('flowing1:' + r.readableFlowing);\n    r.on('end', () => log.push('end'));\n    r.on('close', () => {\n      log.push('close:' + r.readableEnded + ':' + r.destroyed);\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "flowing0:null",
+      "flowing1:true",
+      "read:0",
+      "data:c1",
+      "read:1",
+      "data:c2",
+      "read:2",
+      "end",
+      "close:true:true"
+    ]
+  },
+  "readablePausedManualRead": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    r.on('readable', () => {\n      log.push('readable');\n      let c;\n      while ((c = r.read(2)) !== null) {\n        log.push('chunk:' + c.toString());\n      }\n    });\n    r.on('end', () => log.push('end'));\n    r.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });\n    r.push('abcde');\n    r.push('f');\n    r.push(null);",
+    "expected": [
+      "readable",
+      "chunk:ab",
+      "chunk:cd",
+      "chunk:ef",
+      "end",
+      "close"
+    ]
+  },
+  "readableUnshift": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    r.push('hello world');\n    const first = r.read(5);\n    log.push('first:' + first.toString());\n    r.unshift(first.subarray(2));\n    r.push(null);\n    r.on('data', c => log.push('data:' + c.toString()));\n    r.on('end', () => log.push('end'));\n    r.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "first:hello",
+      "data:llo",
+      "data: world",
+      "end",
+      "close"
+    ]
+  },
+  "readableEncodingUtf8Split": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({ encoding: 'utf8', read() {} });\n    log.push('enc:' + r.readableEncoding);\n    // Euro sign U+20AC = E2 82 AC; smiley U+1F600 = F0 9F 98 80; dangling E2\n    r.push(Buffer.from([0xe2]));\n    r.push(Buffer.from([0x82, 0xac, 0xf0, 0x9f]));\n    r.push(Buffer.from([0x98, 0x80, 0xe2]));\n    r.push(null);\n    r.on('data', c => log.push('data:' + JSON.stringify(c)));\n    r.on('end', () => log.push('end'));\n    r.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "enc:utf8",
+      "data:\"€\"",
+      "data:\"😀\"",
+      "data:\"�\"",
+      "end",
+      "close"
+    ]
+  },
+  "readableEncodingUtf16leSplit": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    r.setEncoding('utf16le');\n    // 'A' (41 00) + surrogate pair U+1F600 (3D D8 00 DE) split mid-pair\n    r.push(Buffer.from([0x41, 0x00, 0x3d]));\n    r.push(Buffer.from([0xd8, 0x00]));\n    r.push(Buffer.from([0xde]));\n    r.push(null);\n    r.on('data', c => log.push(c));\n    r.on('end', () => console.log(JSON.stringify(log)));",
+    "expected": [
+      "A",
+      "\ud83d",
+      "\ude00"
+    ]
+  },
+  "readableObjectMode": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({ objectMode: true, read() {} });\n    log.push('hwm:' + r.readableHighWaterMark + ':obj:' + r.readableObjectMode);\n    r.push({ a: 1 });\n    r.push(0);\n    r.push('');\n    r.push(false);\n    log.push('len:' + r.readableLength);\n    r.push(null);\n    r.on('data', item => log.push(['data', item]));\n    r.on('end', () => log.push('end'));\n    r.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "hwm:16:obj:true",
+      "len:4",
+      [
+        "data",
+        {
+          "a": 1
+        }
+      ],
+      [
+        "data",
+        0
+      ],
+      [
+        "data",
+        ""
+      ],
+      [
+        "data",
+        false
+      ],
+      "end",
+      "close"
+    ]
+  },
+  "readablePauseResume": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    r.on('pause', () => log.push('pause:' + r.isPaused() + ':' + r.readableFlowing));\n    r.on('resume', () => log.push('resume:' + r.isPaused() + ':' + r.readableFlowing));\n    r.on('data', c => {\n      log.push('data:' + c.toString());\n      if (c.toString() === '1') {\n        r.pause();\n        process.nextTick(() => {\n          log.push('in-tick-paused:' + r.isPaused());\n          r.resume();\n        });\n      }\n    });\n    r.on('end', () => log.push('end'));\n    r.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });\n    r.push('1');\n    r.push('2');\n    r.push(null);",
+    "expected": [
+      "resume:false:true",
+      "data:1",
+      "pause:true:false",
+      "in-tick-paused:true",
+      "resume:false:true",
+      "data:2",
+      "end",
+      "close"
+    ]
+  },
+  "writableSyncAndCallbacks": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    const w = new Writable({\n      write(chunk, enc, cb) {\n        log.push('_write:' + chunk.toString() + ':' + enc);\n        cb();\n      },\n      final(cb) {\n        log.push('_final');\n        cb();\n      }\n    });\n    w.on('prefinish', () => log.push('prefinish'));\n    w.on('finish', () => log.push('finish:' + w.writableFinished + ':' + w.writable));\n    w.on('close', () => log.push('close:' + w.closed));\n    w.write('a', () => log.push('cb-a'));\n    w.write('b', () => log.push('cb-b'));\n    w.end('c', () => log.push('cb-end'));\n    process.nextTick(() => log.push('tick'));\n    Promise.resolve().then(() => log.push('micro'));\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "_write:a:buffer",
+      "_write:b:buffer",
+      "_write:c:buffer",
+      "_final",
+      "prefinish",
+      "cb-a",
+      "cb-b",
+      "cb-end",
+      "finish:true:false",
+      "tick",
+      "close:true",
+      "micro"
+    ]
+  },
+  "writableWritev": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    const w = new Writable({\n      write(chunk, enc, cb) {\n        log.push('single:' + chunk.toString());\n        cb();\n      },\n      writev(chunks, cb) {\n        log.push('writev:' + chunks.length + ':' + chunks.allBuffers + ':' +\n          chunks.map(c => c.chunk.toString()).join(','));\n        cb();\n      }\n    });\n    w.cork();\n    w.write('a', () => log.push('cb1'));\n    w.write('b', () => log.push('cb2'));\n    w.write('c', () => log.push('cb3'));\n    log.push('corked:' + w.writableCorked);\n    w.uncork();\n    log.push('after-uncork:' + w.writableCorked);\n    w.end(() => log.push('cb-end'));\n    w.on('finish', () => log.push('finish'));\n    w.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "corked:1",
+      "writev:3:true:a,b,c",
+      "after-uncork:0",
+      "cb1",
+      "cb2",
+      "cb3",
+      "cb-end",
+      "finish",
+      "close"
+    ]
+  },
+  "writableBackpressureDrain": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    const w = new Writable({\n      highWaterMark: 4,\n      write(chunk, enc, cb) {\n        log.push('_write:' + chunk.toString());\n        setImmediate(() => {\n          log.push('cb-calling');\n          cb();\n        });\n      }\n    });\n    w.on('drain', () => log.push('drain:' + w.writableNeedDrain + ':' + w.writableLength));\n    w.on('finish', () => log.push('finish'));\n    w.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });\n    const r1 = w.write('ab', () => log.push('w1'));\n    const r2 = w.write('cde', () => log.push('w2'));\n    log.push('ret:' + r1 + ':' + r2 + ':needDrain:' + w.writableNeedDrain);\n    w.once('drain', () => {\n      const r3 = w.write('f', () => log.push('w3'));\n      log.push('r3:' + r3);\n      w.end(() => log.push('wend'));\n    });",
+    "expected": [
+      "_write:ab",
+      "ret:true:false:needDrain:true",
+      "cb-calling",
+      "_write:cde",
+      "w1",
+      "cb-calling",
+      "drain:false:0",
+      "_write:f",
+      "r3:true",
+      "w2",
+      "cb-calling",
+      "w3",
+      "wend",
+      "finish",
+      "close"
+    ]
+  },
+  "writableObjectMode": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    const w = new Writable({\n      objectMode: true,\n      highWaterMark: 2,\n      write(chunk, enc, cb) {\n        log.push(['_write', chunk, enc]);\n        setImmediate(cb);\n      }\n    });\n    log.push('hwm:' + w.writableHighWaterMark + ':obj:' + w.writableObjectMode);\n    log.push('w1:' + w.write({ x: 1 }));\n    log.push('w2:' + w.write({ x: 2 }));\n    log.push('len:' + w.writableLength + ':needDrain:' + w.writableNeedDrain);\n    w.on('drain', () => log.push('drain'));\n    w.end({ x: 3 });\n    w.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "hwm:2:obj:true",
+      [
+        "_write",
+        {
+          "x": 1
+        },
+        null
+      ],
+      "w1:true",
+      "w2:false",
+      "len:2:needDrain:true",
+      [
+        "_write",
+        {
+          "x": 2
+        },
+        null
+      ],
+      [
+        "_write",
+        {
+          "x": 3
+        },
+        null
+      ],
+      "close"
+    ]
+  },
+  "writableDecodeStringsFalse": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    const w = new Writable({\n      decodeStrings: false,\n      defaultEncoding: 'latin1',\n      write(chunk, enc, cb) {\n        log.push([typeof chunk, Buffer.isBuffer(chunk), String(chunk), enc]);\n        cb();\n      }\n    });\n    w.write('abc');\n    w.setDefaultEncoding('hex');\n    w.write('4142');\n    w.end(Buffer.from('ok'));\n    w.on('close', () => console.log(JSON.stringify(log)));",
+    "expected": [
+      [
+        "string",
+        false,
+        "abc",
+        "latin1"
+      ],
+      [
+        "string",
+        false,
+        "4142",
+        "hex"
+      ],
+      [
+        "object",
+        true,
+        "ok",
+        "buffer"
+      ]
+    ]
+  },
+  "pipeBackpressure": {
+    "code": "const { Readable, Writable } = require('stream');\n    const log = [];\n    let count = 0;\n    const r = new Readable({\n      highWaterMark: 4,\n      read() {\n        count++;\n        log.push('r.read#' + count);\n        if (count <= 4) {\n          this.push('12345');\n        } else {\n          this.push(null);\n        }\n      }\n    });\n    const w = new Writable({\n      highWaterMark: 4,\n      write(chunk, enc, cb) {\n        log.push('w.write:' + chunk.toString());\n        setImmediate(cb);\n      }\n    });\n    r.on('pause', () => log.push('r.pause'));\n    r.on('resume', () => log.push('r.resume'));\n    r.on('end', () => log.push('r.end'));\n    r.on('close', () => log.push('r.close'));\n    w.on('pipe', () => log.push('w.pipe'));\n    w.on('unpipe', () => log.push('w.unpipe'));\n    w.on('drain', () => log.push('w.drain'));\n    w.on('finish', () => log.push('w.finish'));\n    w.on('close', () => {\n      log.push('w.close');\n      console.log(JSON.stringify(log));\n    });\n    r.pipe(w);",
+    "expected": [
+      "w.pipe",
+      "r.read#1",
+      "r.resume",
+      "r.read#2",
+      "w.write:12345",
+      "r.pause",
+      "w.drain",
+      "r.resume",
+      "r.read#3",
+      "w.write:12345",
+      "r.pause",
+      "w.drain",
+      "r.resume",
+      "r.read#4",
+      "w.write:12345",
+      "r.pause",
+      "w.drain",
+      "r.resume",
+      "r.read#5",
+      "w.write:12345",
+      "r.pause",
+      "w.drain",
+      "r.resume",
+      "r.end",
+      "w.finish",
+      "w.unpipe",
+      "r.close",
+      "w.close"
+    ]
+  },
+  "pipeErrorSource": {
+    "code": "const { Readable, Writable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    const w = new Writable({ write(c, e, cb) { log.push('w:' + c); cb(); } });\n    r.on('error', e => log.push('r.error:' + e.message));\n    r.on('close', () => log.push('r.close'));\n    w.on('unpipe', () => log.push('w.unpipe'));\n    w.on('close', () => log.push('w.close'));\n    r.pipe(w);\n    r.push('ok');\n    process.nextTick(() => r.destroy(new Error('src-boom')));\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "w:ok",
+      "r.error:src-boom",
+      "r.close"
+    ]
+  },
+  "pipeErrorDest": {
+    "code": "const { Readable, Writable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    const w = new Writable({\n      write(c, e, cb) {\n        log.push('w:' + c);\n        cb(new Error('dest-boom'));\n      }\n    });\n    r.on('close', () => log.push('r.close'));\n    w.on('unpipe', () => log.push('w.unpipe'));\n    w.on('error', e => log.push('w.error:' + e.message));\n    w.on('close', () => log.push('w.close'));\n    r.pipe(w);\n    r.push('ok');\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "w:ok",
+      "w.unpipe",
+      "w.error:dest-boom",
+      "w.close"
+    ]
+  },
+  "pipeAutoEndFalse": {
+    "code": "const { Readable, Writable } = require('stream');\n    const log = [];\n    const r = Readable.from(['a', 'b']);\n    const w = new Writable({\n      objectMode: true,\n      write(c, e, cb) { log.push('w:' + c); cb(); }\n    });\n    w.on('unpipe', () => log.push('unpipe'));\n    w.on('finish', () => log.push('finish'));\n    w.on('close', () => log.push('close'));\n    r.on('end', () => {\n      log.push('r.end:writableEnded=' + w.writableEnded);\n      w.end('last');\n    });\n    r.pipe(w, { end: false });\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "w:a",
+      "w:b",
+      "r.end:writableEnded=false",
+      "w:last",
+      "unpipe",
+      "finish",
+      "close"
+    ]
+  },
+  "unpipeExplicit": {
+    "code": "const { Readable, Writable } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    const w = new Writable({ write(c, e, cb) { log.push('w:' + c); cb(); } });\n    w.on('pipe', () => log.push('pipe'));\n    w.on('unpipe', () => log.push('unpipe'));\n    r.on('pause', () => log.push('pause'));\n    r.pipe(w);\n    r.push('one');\n    process.nextTick(() => {\n      r.unpipe(w);\n      r.push('two');\n      log.push('after-unpipe:' + r.readableFlowing);\n      setTimeout(() => console.log(JSON.stringify(log)), 20);\n    });",
+    "expected": [
+      "pipe",
+      "w:one",
+      "pause",
+      "unpipe",
+      "after-unpipe:false"
+    ]
+  },
+  "destroyReadable": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    const r = new Readable({\n      read() { log.push('read'); },\n      destroy(err, cb) {\n        log.push('destroy:' + err.message);\n        cb(err);\n      }\n    });\n    r.on('error', e => log.push('error:' + e.message));\n    r.on('close', () => log.push('close'));\n    r.destroy(new Error('bad'));\n    log.push('sync:' + r.destroyed + ':' + r.readable + ':' + r.readableAborted + ':' + r.errored.message);\n    setTimeout(() => console.log(JSON.stringify(log)), 20);",
+    "expected": [
+      "destroy:bad",
+      "sync:true:false:true:bad",
+      "error:bad",
+      "close"
+    ]
+  },
+  "destroyWritableCorked": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    const w = new Writable({ write(c, e, cb) { log.push('_write'); cb(); } });\n    w.cork();\n    w.write('a', e => log.push('cb-a:' + e?.message));\n    w.write('b', e => log.push('cb-b:' + e?.message));\n    w.on('error', e => log.push('error:' + e.message));\n    w.on('close', () => log.push('close'));\n    w.destroy(new Error('w-boom'));\n    log.push('sync:' + w.destroyed + ':' + w.writable + ':' + w.writableAborted);\n    setTimeout(() => console.log(JSON.stringify(log)), 20);",
+    "expected": [
+      "sync:true:false:true",
+      "cb-a:w-boom",
+      "cb-b:w-boom",
+      "error:w-boom",
+      "close"
+    ]
+  },
+  "destroyWritableMidWrite": {
+    "code": "const { Writable } = require('stream');\n    const log = [];\n    let savedCb;\n    const w = new Writable({\n      write(c, e, cb) { log.push('write:' + c); savedCb = cb; }\n    });\n    w.write('first', e => log.push('cb1:' + e?.message));\n    w.write('second', e => log.push('cb2:' + e?.message));\n    w.on('error', e => log.push('error:' + e.message));\n    w.on('close', () => log.push('close'));\n    w.destroy(new Error('boom'));\n    setTimeout(() => {\n      log.push('finish-first');\n      savedCb();\n      setTimeout(() => console.log(JSON.stringify(log)), 20);\n    }, 20);",
+    "expected": [
+      "write:first",
+      "error:boom",
+      "close",
+      "finish-first",
+      "cb1:undefined",
+      "cb2:boom"
+    ]
+  },
+  "duplexHalfOpen": {
+    "code": "const { Duplex } = require('stream');\n    const log = [];\n    const d1 = new Duplex({ read() {}, write(c, e, cb) { cb(); } });\n    d1.on('end', () => log.push('d1.end:writableEnded=' + d1.writableEnded));\n    d1.push(null);\n    d1.resume();\n\n    const d2 = new Duplex({\n      allowHalfOpen: false,\n      read() {},\n      write(c, e, cb) { log.push('d2.write:' + c); cb(); }\n    });\n    d2.on('end', () => log.push('d2.end'));\n    d2.on('finish', () => log.push('d2.finish'));\n    d2.on('close', () => log.push('d2.close'));\n    d2.push(null);\n    d2.resume();\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "d1.end:writableEnded=false",
+      "d2.end",
+      "d2.finish",
+      "d2.close"
+    ]
+  },
+  "duplexIndependentSides": {
+    "code": "const { Duplex } = require('stream');\n    const log = [];\n    const d = new Duplex({\n      readableObjectMode: true,\n      writableObjectMode: false,\n      readableHighWaterMark: 3,\n      writableHighWaterMark: 5,\n      read() {},\n      write(c, e, cb) {\n        this.push({ len: c.length, text: c.toString() });\n        cb();\n      },\n      final(cb) {\n        this.push(null);\n        cb();\n      }\n    });\n    log.push([d.readableObjectMode, d.writableObjectMode, d.readableHighWaterMark, d.writableHighWaterMark]);\n    d.on('data', obj => log.push(['data', obj]));\n    d.on('finish', () => log.push('finish'));\n    d.on('end', () => log.push('end'));\n    d.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });\n    d.end('hi');",
+    "expected": [
+      [
+        true,
+        false,
+        3,
+        5
+      ],
+      [
+        "data",
+        {
+          "len": 2,
+          "text": "hi"
+        }
+      ],
+      "finish",
+      "end",
+      "close"
+    ]
+  },
+  "transformExpandsAndBackpressure": {
+    "code": "const { Transform } = require('stream');\n    const log = [];\n    const t = new Transform({\n      highWaterMark: 4,\n      transform(chunk, enc, cb) {\n        log.push('transform:' + chunk.toString());\n        const s = chunk.toString();\n        this.push(s + '1');\n        this.push(s + '2');\n        this.push(s + '3');\n        cb();\n      },\n      flush(cb) {\n        log.push('flush');\n        this.push('END');\n        cb();\n      }\n    });\n    t.on('drain', () => log.push('drain'));\n    t.on('finish', () => log.push('finish'));\n    t.on('end', () => log.push('end'));\n    t.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });\n    // Write while paused on readable side to trigger readable backpressure.\n    const w1 = t.write('aa', () => log.push('cb-aa'));\n    const w2 = t.write('bb', () => log.push('cb-bb'));\n    log.push('writes:' + w1 + ':' + w2);\n    t.end(() => log.push('cb-end'));\n    process.nextTick(() => {\n      log.push('start-reading');\n      t.on('data', c => log.push('data:' + c.toString()));\n    });",
+    "expected": [
+      "transform:aa",
+      "writes:true:false",
+      "start-reading",
+      "data:aa1",
+      "transform:bb",
+      "cb-aa",
+      "flush",
+      "data:aa2",
+      "data:aa3",
+      "data:bb1",
+      "data:bb2",
+      "data:bb3",
+      "data:END",
+      "cb-bb",
+      "cb-end",
+      "finish",
+      "end",
+      "close"
+    ]
+  },
+  "forAwaitOverReadable": {
+    "code": "const { Readable } = require('stream');\n    const log = [];\n    let i = 0;\n    const r = new Readable({\n      objectMode: true,\n      read() {\n        const n = ++i;\n        setImmediate(() => {\n          if (n <= 3) r.push('item-' + n);\n          else r.push(null);\n        });\n      }\n    });\n    r.on('close', () => log.push('r.close'));\n    (async () => {\n      for await (const chunk of r) {\n        log.push('got:' + chunk);\n      }\n      log.push('after-loop:' + r.closed);\n      // Early break destroys stream\n      const r2 = Readable.from([10, 20, 30]);\n      r2.on('close', () => log.push('r2.close'));\n      for await (const item of r2) {\n        log.push('r2:' + item);\n        if (item === 20) break;\n      }\n      log.push('r2.destroyed:' + r2.destroyed);\n      setTimeout(() => console.log(JSON.stringify(log)), 20);\n    })();",
+    "expected": [
+      "got:item-1",
+      "got:item-2",
+      "got:item-3",
+      "r.close",
+      "after-loop:true",
+      "r2:10",
+      "r2:20",
+      "r2.destroyed:true",
+      "r2.close"
+    ]
+  },
+  "readableFromAndHelpers": {
+    "code": "const { Readable } = require('stream');\n    (async () => {\n      const a1 = await Readable.from([1, 2, 3, 4, 5])\n        .filter(x => x % 2 === 1)\n        .map(x => x * 10)\n        .drop(1)\n        .take(2)\n        .toArray();\n      const sum = await Readable.from([1, 2, 3, 4]).reduce((acc, x) => acc + x, 0);\n      const seen = [];\n      await Readable.from(['x', 'y']).forEach(v => seen.push(v));\n      async function* gen() { yield 'a'; await Promise.resolve(); yield 'b'; }\n      const fromAsync = await Readable.from(gen()).toArray();\n      console.log(JSON.stringify({ a1, sum, seen, fromAsync }));\n    })();",
+    "expected": {
+      "a1": [
+        30,
+        50
+      ],
+      "sum": 10,
+      "seen": [
+        "x",
+        "y"
+      ],
+      "fromAsync": [
+        "a",
+        "b"
+      ]
+    }
+  },
+  "constructOrder": {
+    "code": "const { Readable, Writable } = require('stream');\n    const log = [];\n    const r = new Readable({\n      construct(cb) {\n        log.push('r.construct');\n        process.nextTick(() => { log.push('r.construct-done'); cb(); });\n      },\n      read() {\n        log.push('r.read');\n        this.push('hi');\n        this.push(null);\n      }\n    });\n    r.on('data', c => log.push('r.data:' + c));\n    r.on('end', () => log.push('r.end'));\n\n    const w = new Writable({\n      construct(cb) {\n        log.push('w.construct');\n        process.nextTick(() => { log.push('w.construct-done'); cb(); });\n      },\n      write(c, e, cb) {\n        log.push('w.write:' + c);\n        cb();\n      }\n    });\n    w.write('ok', () => log.push('w.cb'));\n    w.end(() => log.push('w.end-cb'));\n    w.on('finish', () => log.push('w.finish'));\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "r.construct",
+      "w.construct",
+      "r.construct-done",
+      "w.construct-done",
+      "w.write:ok",
+      "r.read",
+      "w.cb",
+      "r.data:hi",
+      "w.end-cb",
+      "w.finish",
+      "r.end"
+    ]
+  },
+  "legacyStreamPipe": {
+    "code": "const Stream = require('stream');\n    const { Writable } = Stream;\n    const log = [];\n    const legacy = new Stream();\n    legacy.readable = true;\n    const w = new Writable({\n      write(c, e, cb) { log.push('w:' + c.toString()); cb(); }\n    });\n    w.on('pipe', () => log.push('pipe'));\n    w.on('finish', () => log.push('finish'));\n    w.on('close', () => {\n      log.push('close');\n      console.log(JSON.stringify(log));\n    });\n    legacy.pipe(w);\n    legacy.emit('data', Buffer.from('one'));\n    legacy.emit('data', Buffer.from('two'));\n    legacy.emit('end');",
+    "expected": [
+      "pipe",
+      "w:one",
+      "w:two",
+      "finish",
+      "close"
+    ]
+  },
+  "duplexFromPair": {
+    "code": "const { Readable, Writable, Duplex } = require('stream');\n    const log = [];\n    const w = new Writable({\n      write(c, e, cb) { log.push('w:' + c.toString()); cb(); }\n    });\n    const d = Duplex.from({ readable: Readable.from(['x', 'y']), writable: w });\n    d.on('data', c => log.push('d.data:' + c));\n    d.on('end', () => log.push('d.end'));\n    d.on('finish', () => log.push('d.finish'));\n    d.end('hello');\n    setTimeout(() => console.log(JSON.stringify(log)), 30);",
+    "expected": [
+      "w:hello",
+      "d.data:x",
+      "d.data:y",
+      "d.finish",
+      "d.end"
+    ]
+  },
+  "errorCodesAndMessages": {
+    "code": "const { Readable, Writable, Transform } = require('stream');\n    const out = [];\n    const sync = (label, fn) => {\n      try { fn(); } catch (e) { out.push([label, e.name, e.code, e.message]); }\n    };\n    sync('nullWrite', () => new Writable({ write(c,e,cb){cb()} }).write(null));\n    sync('badChunk', () => new Writable({ write(c,e,cb){cb()} }).write(123));\n    sync('badEnc', () => new Readable({ read(){} }).setEncoding('nope'));\n    sync('badHwm', () => new Readable({ highWaterMark: -1, read(){} }));\n\n    sync('writeNotImpl', () => new Writable().write('a'));\n    sync('transformNotImpl', () => new Transform().write('a'));\n\n    const asyncErr = (label, setup) => {\n      const s = setup(e => out.push([label, e.name, e.code, e.message]));\n    };\n    asyncErr('pushAfterEOF', (onErr) => {\n      const r = new Readable({ read(){} });\n      r.on('error', onErr);\n      r.push(null);\n      r.push('a');\n      return r;\n    });\n    asyncErr('writeAfterEnd', (onErr) => {\n      const w = new Writable({ write(c,e,cb){cb()} });\n      w.on('error', onErr);\n      w.end();\n      w.write('a', e => out.push(['writeAfterEndCB', e.name, e.code, e.message]));\n      return w;\n    });\n    asyncErr('multiCB', (onErr) => {\n      const w = new Writable({ write(c,e,cb){ cb(); cb(); } });\n      w.on('error', onErr);\n      w.write('a');\n      return w;\n    });\n    asyncErr('readNotImpl', (onErr) => {\n      const r = new Readable();\n      r.on('error', onErr);\n      r.read();\n      return r;\n    });\n    asyncErr('cannotPipe', (onErr) => {\n      const w = new Writable({ write(c,e,cb){cb()} });\n      w.on('error', onErr);\n      w.pipe(new Writable({ write(c,e,cb){cb()} }));\n      return w;\n    });\n    const wD = new Writable({ write(c,e,cb){cb()} });\n    wD.destroy();\n    wD.write('a', e => out.push(['writeDestroyedCB', e.name, e.code, e.message]));\n\n    const rU = new Readable({ read(){} });\n    rU.on('error', e => out.push(['unshiftAfterEnd', e.name, e.code, e.message]));\n    rU.on('end', () => rU.unshift('a'));\n    rU.push(null);\n    rU.resume();\n\n    setTimeout(() => console.log(JSON.stringify(out)), 30);",
+    "expected": [
+      [
+        "nullWrite",
+        "TypeError",
+        "ERR_STREAM_NULL_VALUES",
+        "May not write null values to stream"
+      ],
+      [
+        "badChunk",
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"chunk\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (123)"
+      ],
+      [
+        "badEnc",
+        "TypeError",
+        "ERR_UNKNOWN_ENCODING",
+        "Unknown encoding: nope"
+      ],
+      [
+        "badHwm",
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+        "The property 'options.highWaterMark' is invalid. Received -1"
+      ],
+      [
+        "writeNotImpl",
+        "Error",
+        "ERR_METHOD_NOT_IMPLEMENTED",
+        "The _write() method is not implemented"
+      ],
+      [
+        "transformNotImpl",
+        "Error",
+        "ERR_METHOD_NOT_IMPLEMENTED",
+        "The _transform() method is not implemented"
+      ],
+      [
+        "pushAfterEOF",
+        "Error",
+        "ERR_STREAM_PUSH_AFTER_EOF",
+        "stream.push() after EOF"
+      ],
+      [
+        "writeAfterEndCB",
+        "Error",
+        "ERR_STREAM_WRITE_AFTER_END",
+        "write after end"
+      ],
+      [
+        "writeAfterEnd",
+        "Error",
+        "ERR_STREAM_WRITE_AFTER_END",
+        "write after end"
+      ],
+      [
+        "multiCB",
+        "Error",
+        "ERR_MULTIPLE_CALLBACK",
+        "Callback called multiple times"
+      ],
+      [
+        "readNotImpl",
+        "Error",
+        "ERR_METHOD_NOT_IMPLEMENTED",
+        "The _read() method is not implemented"
+      ],
+      [
+        "cannotPipe",
+        "Error",
+        "ERR_STREAM_CANNOT_PIPE",
+        "Cannot pipe, not readable"
+      ],
+      [
+        "writeDestroyedCB",
+        "Error",
+        "ERR_STREAM_DESTROYED",
+        "Cannot call write after a stream was destroyed"
+      ],
+      [
+        "unshiftAfterEnd",
+        "Error",
+        "ERR_STREAM_UNSHIFT_AFTER_END_EVENT",
+        "stream.unshift() after end event"
+      ]
+    ]
+  }
+}

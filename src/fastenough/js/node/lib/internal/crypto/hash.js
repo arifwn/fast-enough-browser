@@ -1,10 +1,10 @@
-// Hash, Hmac and the one-shot hash() (`internal/crypto/hash`). Neither class
-// is a stream here: js.node has no streams yet.
+// Hash, Hmac and the one-shot hash() (`internal/crypto/hash`).
 'use strict';
 
 const binding = internalBinding('crypto');
 const { codes } = require('internal/errors');
 const { Buffer } = require('buffer');
+const Transform = require('internal/streams/transform');
 const {
   deprecated, namedEncoding, opensslError, toBytes, validateInteger,
   validateObject, validateString, isAnyArrayBuffer, isArrayBufferView,
@@ -14,6 +14,7 @@ const { isKeyObject, keyBytes: secretBytes } =
 
 const {
   create: ObjectCreate,
+  setPrototypeOf: ObjectSetPrototypeOf,
 } = Object;
 const BufferFrom = Buffer.from;
 const { apply: ReflectApply } = Reflect;
@@ -83,6 +84,7 @@ function newHash(object, algorithm, options) {
   validateString(algorithm, 'algorithm');
   const length = givenOutputLength(options);
   const name = findDigest(algorithm);
+  Transform.call(object, options);
   initHash(object, binding.createHash(name), length, xofLength(name));
   return object;
 }
@@ -92,6 +94,9 @@ function Hash(algorithm, options) {
   return newHash(new.target ? this : ObjectCreate(Hash.prototype),
                  algorithm, options);
 }
+
+ObjectSetPrototypeOf(Hash.prototype, Transform.prototype);
+ObjectSetPrototypeOf(Hash, Transform);
 
 function createHash(algorithm, options) {
   return newHash(ObjectCreate(Hash.prototype), algorithm, options);
@@ -130,8 +135,26 @@ Hash.prototype.copy = function copy(options) {
   const source = this[kHandle];
   const length = givenOutputLength(options);
   const hash = ObjectCreate(Hash.prototype);
+  Transform.call(hash, options);
   initHash(hash, source.copy(), length, this[kXof]);
   return hash;
+};
+
+Hash.prototype._transform = function _transform(chunk, encoding, callback) {
+  if (this[kFinalized]) {
+    callback(new codes.ERR_CRYPTO_HASH_FINALIZED());
+    return;
+  }
+  this[kHandle].update(toBytes(chunk, encoding, 'data'));
+  callback();
+};
+
+Hash.prototype._flush = function _flush(callback) {
+  if (!this[kFinalized]) {
+    this.push(BufferFrom(this[kHandle].digest(this[kOutputLength])));
+    this[kFinalized] = true;
+  }
+  callback();
 };
 
 // The bytes of an HMAC key.
@@ -165,6 +188,7 @@ function newHmac(object, algorithm, key, options) {
     // What Node says: OpenSSL has no HMAC over an XOF and gives no reason.
     throw new ErrorCtor('error:00000000:lib(0)::reason(0)');
   }
+  Transform.call(object, options);
   object[kHandle] = binding.createHmac(name, bytes);
   object[kFinalized] = false;
   return object;
@@ -175,6 +199,9 @@ function Hmac(algorithm, key, options) {
   return newHmac(new.target ? this : ObjectCreate(Hmac.prototype),
                  algorithm, key, options);
 }
+
+ObjectSetPrototypeOf(Hmac.prototype, Transform.prototype);
+ObjectSetPrototypeOf(Hmac, Transform);
 
 function createHmac(algorithm, key, options) {
   return newHmac(ObjectCreate(Hmac.prototype), algorithm, key, options);
@@ -188,6 +215,21 @@ Hmac.prototype.digest = function digest(encoding) {
   const bytes = this[kHandle].digest(0);
   this[kFinalized] = true;
   return encode(bytes, encoding);
+};
+
+Hmac.prototype._transform = function _transform(chunk, encoding, callback) {
+  if (!this[kFinalized]) {
+    this[kHandle].update(toBytes(chunk, encoding, 'data'));
+  }
+  callback();
+};
+
+Hmac.prototype._flush = function _flush(callback) {
+  if (!this[kFinalized]) {
+    this.push(BufferFrom(this[kHandle].digest(0)));
+    this[kFinalized] = true;
+  }
+  callback();
 };
 
 function hash(algorithm, data, options) {

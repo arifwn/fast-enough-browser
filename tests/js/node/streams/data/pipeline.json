@@ -1,0 +1,212 @@
+{
+  "pipelineBasic": {
+    "code": "const { Readable, Transform, Writable, pipeline } = require('stream');\n    const log = [];\n    const r = Readable.from(['a', 'b', 'c']);\n    const t = new Transform({\n      objectMode: true,\n      transform(c, e, cb) { log.push('t:' + c); cb(null, c.toUpperCase()); }\n    });\n    const w = new Writable({\n      objectMode: true,\n      write(c, e, cb) { log.push('w:' + c); cb(); }\n    });\n    r.on('close', () => log.push('r.close'));\n    t.on('close', () => log.push('t.close'));\n    w.on('close', () => log.push('w.close'));\n    pipeline(r, t, w, (err) => {\n      log.push('cb:' + (err ? err.message : null));\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "t:a",
+      "w:A",
+      "t:b",
+      "w:B",
+      "t:c",
+      "w:C",
+      "t.close",
+      "w.close",
+      "r.close",
+      "cb:null"
+    ]
+  },
+  "pipelineArrayForm": {
+    "code": "const { Readable, PassThrough, Writable, pipeline } = require('stream');\n    const out = [];\n    pipeline(\n      [\n        Readable.from(['x', 'y']),\n        new PassThrough({ objectMode: true }),\n        new Writable({ objectMode: true, write(c, e, cb) { out.push(c); cb(); } })\n      ],\n      (err) => {\n        console.log(JSON.stringify({ err: err ?? null, out }));\n      }\n    );",
+    "expected": {
+      "err": null,
+      "out": [
+        "x",
+        "y"
+      ]
+    }
+  },
+  "pipelineErrorMiddle": {
+    "code": "const { Readable, Transform, Writable, pipeline } = require('stream');\n    const log = [];\n    const s1 = new Readable({\n      highWaterMark: 4,\n      read() { this.push('x'); },\n      destroy(err, cb) { log.push('s1.destroy:' + (err && err.code)); cb(err); }\n    });\n    const t = new Transform({\n      transform(c, e, cb) { log.push('t.transform'); cb(new Error('mid-fail')); }\n    });\n    const s3 = new Writable({\n      write(c, e, cb) { cb(); },\n      destroy(err, cb) { log.push('s3.destroy:' + (err && err.code)); cb(err); }\n    });\n    s1.on('close', () => log.push('s1.close'));\n    t.on('close', () => log.push('t.close'));\n    s3.on('close', () => log.push('s3.close'));\n    pipeline(s1, t, s3, (err) => {\n      log.push('cb:' + err.message);\n      console.log(JSON.stringify(log));\n    });",
+    "expected": [
+      "t.transform",
+      "s1.destroy:undefined",
+      "s3.destroy:undefined",
+      "t.close",
+      "s1.close",
+      "s3.close",
+      "cb:mid-fail"
+    ]
+  },
+  "pipelinePrematureClose": {
+    "code": "const { Readable, Writable, pipeline } = require('stream');\n    const log = [];\n    const r = new Readable({ read() {} });\n    const w = new Writable({ write(c, e, cb) { cb(); } });\n    r.on('close', () => log.push('r.close'));\n    w.on('close', () => log.push('w.close'));\n    pipeline(r, w, (err) => {\n      log.push('cb:' + err.code);\n      console.log(JSON.stringify(log));\n    });\n    w.destroy();",
+    "expected": [
+      "w.close",
+      "r.close",
+      "cb:ERR_STREAM_PREMATURE_CLOSE"
+    ]
+  },
+  "pipelineAsyncGenerator": {
+    "code": "const { Readable, Writable, pipeline } = require('stream');\n    const out = [];\n    pipeline(\n      Readable.from([1, 2, 3]),\n      async function* (source) {\n        for await (const n of source) {\n          await Promise.resolve();\n          yield String(n * 10);\n        }\n      },\n      new Writable({\n        objectMode: true,\n        write(c, e, cb) { out.push(c); cb(); }\n      }),\n      (err) => {\n        console.log(JSON.stringify({ err: err ?? null, out }));\n      }\n    );",
+    "expected": {
+      "err": null,
+      "out": [
+        "10",
+        "20",
+        "30"
+      ]
+    }
+  },
+  "pipelinePromisesAndConsumer": {
+    "code": "const { Readable, Writable } = require('stream');\n    const { pipeline } = require('stream/promises');\n    (async () => {\n      const out = [];\n      await pipeline(\n        Readable.from(['one', 'two']),\n        async function* (source) {\n          for await (const s of source) yield s.toUpperCase();\n        },\n        new Writable({ objectMode: true, write(c, e, cb) { out.push(c); cb(); } })\n      );\n\n      const total = await pipeline(\n        Readable.from([10, 20, 30]),\n        async function (source) {\n          let sum = 0;\n          for await (const x of source) sum += x;\n          return sum;\n        }\n      );\n\n      let errMsg = null;\n      try {\n        await pipeline(\n          Readable.from([1, 2]),\n          async function* (source) {\n            for await (const x of source) {\n              if (x === 2) throw new Error('gen-boom');\n              yield x;\n            }\n          },\n          new Writable({ objectMode: true, write(c, e, cb) { cb(); } })\n        );\n      } catch (e) {\n        errMsg = e.message;\n      }\n\n      console.log(JSON.stringify({ out, total, errMsg }));\n    })();",
+    "expected": {
+      "out": [
+        "ONE",
+        "TWO"
+      ],
+      "total": 60,
+      "errMsg": "gen-boom"
+    }
+  },
+  "finishedEventsAndOptions": {
+    "code": "const { Readable, Writable, finished } = require('stream');\n    const { finished: finishedP } = require('stream/promises');\n    const log = [];\n\n    const r1 = new Readable({ read() { this.push('a'); this.push(null); } });\n    finished(r1, err => log.push('r1-fin:' + (err ?? null)));\n    r1.on('end', () => log.push('r1-end'));\n    r1.on('close', () => log.push('r1-close'));\n    r1.resume();\n\n    const r2 = new Readable({ emitClose: false, read() { this.push('b'); this.push(null); } });\n    finished(r2, err => log.push('r2-fin:' + (err ?? null)));\n    r2.on('end', () => log.push('r2-end'));\n    r2.resume();\n\n    const r3 = new Readable({ read() {} });\n    finished(r3, err => log.push('r3-fin:' + err.code));\n    r3.destroy();\n\n    const r4 = new Readable({ read() {} });\n    r4.on('error', e => log.push('r4-err:' + e.message));\n    finished(r4, { error: false }, err => log.push('r4-fin:' + (err ? err.message : null)));\n    r4.destroy(new Error('ignored-by-fin'));\n\n    (async () => {\n      const w = new Writable({ write(c, e, cb) { cb(); } });\n      const p = finishedP(w);\n      w.end('done');\n      await p;\n      log.push('w-fin-p');\n      console.log(JSON.stringify(log));\n    })();",
+    "expected": [
+      "r3-fin:ERR_STREAM_PREMATURE_CLOSE",
+      "r4-err:ignored-by-fin",
+      "r4-fin:ignored-by-fin",
+      "r1-end",
+      "r2-fin:null",
+      "r2-end",
+      "r1-fin:null",
+      "r1-close",
+      "w-fin-p"
+    ]
+  },
+  "addAbortSignalMinimal": {
+    "code": "const { Readable, addAbortSignal, finished } = require('stream');\n    const { pipeline } = require('stream/promises');\n    function makeSignal() {\n      const listeners = new Set();\n      return {\n        aborted: false,\n        reason: undefined,\n        addEventListener(type, fn) { if (type === 'abort') listeners.add(fn); },\n        removeEventListener(type, fn) { if (type === 'abort') listeners.delete(fn); },\n        abort(reason) {\n          this.aborted = true;\n          this.reason = reason;\n          for (const fn of [...listeners]) fn();\n        }\n      };\n    }\n\n    (async () => {\n      const out = [];\n\n      // 1. Pre-aborted signal\n      const sig1 = makeSignal();\n      sig1.abort('pre');\n      const r1 = addAbortSignal(sig1, new Readable({ read() {} }));\n      r1.on('error', e => out.push(['r1.err', e.name, e.code, e.cause]));\n\n      // 2. Aborted later\n      const sig2 = makeSignal();\n      const r2 = new Readable({ read() {}, signal: sig2 });\n      r2.on('error', e => out.push(['r2.err', e.name, e.code, e.cause]));\n      sig2.abort('later');\n\n      // 3. finished with minimal signal\n      const sig3 = makeSignal();\n      const r3 = new Readable({ read() {} });\n      finished(r3, { signal: sig3 }, e => out.push(['r3.fin', e.name, e.code, e.cause]));\n      sig3.abort('fin-abort');\n\n      // 4. pipeline with minimal signal\n      const sig4 = makeSignal();\n      const r4 = new Readable({ read() {} });\n      const p = pipeline(r4, async (src) => { for await (const _ of src) {} }, { signal: sig4 });\n      sig4.abort('pipe-abort');\n      try { await p; } catch (e) { out.push(['pipe.err', e.name, e.code, e.cause]); }\n\n      setTimeout(() => console.log(JSON.stringify(out)), 30);\n    })();",
+    "expected": [
+      [
+        "r3.fin",
+        "AbortError",
+        "ABORT_ERR",
+        "fin-abort"
+      ],
+      [
+        "r1.err",
+        "AbortError",
+        "ABORT_ERR",
+        "pre"
+      ],
+      [
+        "r2.err",
+        "AbortError",
+        "ABORT_ERR",
+        "later"
+      ],
+      [
+        "pipe.err",
+        "AbortError",
+        "ABORT_ERR",
+        "pipe-abort"
+      ]
+    ]
+  },
+  "composeStreams": {
+    "code": "const { Readable, Transform, Writable, compose } = require('stream');\n    (async () => {\n      const upper = new Transform({\n        objectMode: true,\n        transform(c, e, cb) { cb(null, c.toUpperCase()); }\n      });\n      const bang = new Transform({\n        objectMode: true,\n        transform(c, e, cb) { cb(null, c + '!'); }\n      });\n      const d = compose(upper, bang);\n      const out = [];\n      d.on('data', c => out.push(c));\n      d.write('hi');\n      d.end('yo');\n      await new Promise(r => d.on('end', r));\n\n      const r = Readable.from(['a', 'b']).compose(new Transform({\n        objectMode: true,\n        transform(c, e, cb) { cb(null, c + c); }\n      }));\n      const out2 = await r.toArray();\n      console.log(JSON.stringify({ out, out2 }));\n    })();",
+    "expected": {
+      "out": [
+        "HI!",
+        "YO!"
+      ],
+      "out2": [
+        "aa",
+        "bb"
+      ]
+    }
+  },
+  "helpersPredicatesAndHWM": {
+    "code": "const {\n      Readable, Writable, Duplex,\n      isReadable, isErrored, isDisturbed, isDestroyed, isWritable,\n      getDefaultHighWaterMark, setDefaultHighWaterMark\n    } = require('stream');\n    const log = [];\n    const r = new Readable({ read() { this.push('x'); this.push(null); } });\n    log.push(['before', isReadable(r), isErrored(r), isDisturbed(r), isDestroyed(r)]);\n    r.read();\n    log.push(['afterRead', isDisturbed(r)]);\n\n    const w = new Writable({ write(c, e, cb) { cb(); } });\n    log.push(['writable', isWritable(w), isErrored(w)]);\n    w.destroy(new Error('fail'));\n    w.on('error', () => {});\n    log.push(['destroyed', isWritable(w), isErrored(w), isDestroyed(w)]);\n\n    const origByte = getDefaultHighWaterMark(false);\n    const origObj = getDefaultHighWaterMark(true);\n    setDefaultHighWaterMark(false, 1024);\n    setDefaultHighWaterMark(true, 8);\n    const r2 = new Readable({ read() {} });\n    const r3 = new Readable({ objectMode: true, read() {} });\n    log.push(['hwm', origByte, origObj, r2.readableHighWaterMark, r3.readableHighWaterMark]);\n    setDefaultHighWaterMark(false, origByte);\n    setDefaultHighWaterMark(true, origObj);\n\n    console.log(JSON.stringify(log));",
+    "expected": [
+      [
+        "before",
+        true,
+        false,
+        false,
+        false
+      ],
+      [
+        "afterRead",
+        true
+      ],
+      [
+        "writable",
+        true,
+        false
+      ],
+      [
+        "destroyed",
+        false,
+        false,
+        true
+      ],
+      [
+        "hwm",
+        65536,
+        16,
+        1024,
+        8
+      ]
+    ]
+  },
+  "phase2ErrorValidation": {
+    "code": "const { finished, pipeline, addAbortSignal, setDefaultHighWaterMark, Readable } = require('stream');\n    const out = [];\n    const check = (label, fn) => {\n      try { fn(); } catch (e) { out.push([label, e.name, e.code, e.message]); }\n    };\n    check('finishedStream', () => finished(123, () => {}));\n    check('pipelineEmpty', () => pipeline(() => {}));\n    check('pipelineOne', () => pipeline(new Readable({ read(){} }), () => {}));\n    check('pipelineNoCb', () => pipeline(new Readable({ read(){} }), new Readable({ read(){} })));\n    check('abortSig', () => addAbortSignal(123, new Readable({ read(){} })));\n    check('abortStream', () => addAbortSignal({ aborted: false, addEventListener() {} }, 123));\n    check('setHwmNeg', () => setDefaultHighWaterMark(false, -1));\n    check('setHwmNaN', () => setDefaultHighWaterMark(false, NaN));\n    console.log(JSON.stringify(out));",
+    "expected": [
+      [
+        "finishedStream",
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"stream\" argument must be an instance of ReadableStream, WritableStream, or Stream. Received type number (123)"
+      ],
+      [
+        "pipelineEmpty",
+        "TypeError",
+        "ERR_MISSING_ARGS",
+        "The \"streams\" argument must be specified"
+      ],
+      [
+        "pipelineOne",
+        "TypeError",
+        "ERR_MISSING_ARGS",
+        "The \"streams\" argument must be specified"
+      ],
+      [
+        "pipelineNoCb",
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"streams[stream.length - 1]\" property must be of type function. Received an instance of Readable"
+      ],
+      [
+        "abortSig",
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"signal\" argument must be an instance of AbortSignal. Received type number (123)"
+      ],
+      [
+        "abortStream",
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"stream\" argument must be an instance of ReadableStream, WritableStream, or Stream. Received type number (123)"
+      ],
+      [
+        "setHwmNeg",
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"value\" is out of range. It must be >= 0 && <= 9007199254740991. Received -1"
+      ],
+      [
+        "setHwmNaN",
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"value\" is out of range. It must be an integer. Received NaN"
+      ]
+    ]
+  }
+}

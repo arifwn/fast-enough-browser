@@ -1,7 +1,8 @@
 // Node's `tty` module: isatty, ReadStream, WriteStream, color depth, and cursor helpers.
 'use strict';
 
-const EventEmitter = require('events');
+const Readable = require('internal/streams/readable');
+const Writable = require('internal/streams/writable');
 const { codes } = require('internal/errors');
 const ttyBinding = internalBinding('tty');
 const host = internalBinding('host');
@@ -10,7 +11,7 @@ const {
   Error, Number, Object, String, Symbol, Uint8Array,
 } = globalThis;
 const { isInteger: NumberIsInteger, isNaN: NumberIsNaN, MAX_SAFE_INTEGER } = Number;
-const { hasOwn } = Object;
+const { hasOwn, setPrototypeOf: ObjectSetPrototypeOf } = Object;
 const { isView: ArrayBufferIsView } = ArrayBuffer;
 const { fromCodePoint } = String;
 
@@ -241,18 +242,46 @@ function isatty(fd) {
   return NumberIsInteger(fd) && fd >= 0 && fd <= 2147483647 && ttyBinding.isatty(fd);
 }
 
-class ReadStream extends EventEmitter {
+// Hook for reading a TTY fd on demand (uses fs.read in a setImmediate turn
+// until the loop's I/O phase lands).
+function readTtyFd(fd, size, callback) {
+  const fs = require('fs');
+  const { Buffer } = require('buffer');
+  const buf = Buffer.allocUnsafe(size);
+  fs.read(fd, buf, 0, size, null, (err, bytesRead) => {
+    callback(err, bytesRead, buf);
+  });
+}
+
+class ReadStream extends Readable {
   constructor(fd, options) {
     validateFd(fd);
     if (!ttyBinding.isatty(fd)) {
       throw ttyInitFailed();
     }
-    super(options);
+    super({ autoDestroy: false, ...options });
     this[kFd] = fd;
     this.isTTY = true;
     this.isRaw = false;
     this.rawMode = false;
-    this.readable = true;
+  }
+
+  _read(size) {
+    readTtyFd(this[kFd], size, (err, bytesRead, buf) => {
+      if (err) {
+        if (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK') {
+          require('internal/timers/main').setImmediate(() => this._read(size));
+          return;
+        }
+        this.destroy(err);
+        return;
+      }
+      if (bytesRead === 0) {
+        this.push(null);
+      } else {
+        this.push(buf.subarray(0, bytesRead));
+      }
+    });
   }
 
   setRawMode(mode) {
@@ -285,15 +314,14 @@ class ReadStream extends EventEmitter {
   }
 }
 
-class WriteStream extends EventEmitter {
+class WriteStream extends Writable {
   constructor(fd, options) {
     validateFd(fd);
     if (!ttyBinding.isatty(fd)) {
       throw ttyInitFailed();
     }
-    super(options);
+    super({ decodeStrings: false, autoDestroy: false, ...options });
     this[kFd] = fd;
-    this.writable = true;
     this._refreshSize();
   }
 
@@ -334,39 +362,24 @@ class WriteStream extends EventEmitter {
     return count <= 2 ** getColorDepth(env);
   }
 
-  write(chunk, encoding, callback) {
-    if (typeof encoding === 'function') {
-      callback = encoding;
-    }
+  _write(chunk, encoding, callback) {
     let text = chunk;
     if (typeof chunk !== 'string') {
       if (!ArrayBufferIsView(chunk)) {
-        throw new codes.ERR_INVALID_ARG_TYPE(
+        callback(new codes.ERR_INVALID_ARG_TYPE(
           'chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk
-        );
+        ));
+        return;
       }
       text = decodeUtf8(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     }
     ttyBinding.write(this[kFd], text);
-    if (typeof callback === 'function') {
-      require('process').nextTick(callback);
-    }
-    return true;
+    callback();
   }
 
-  end(chunk, encoding, callback) {
-    if (chunk !== undefined && typeof chunk !== 'function') {
-      this.write(chunk, encoding);
-    }
+  _final(callback) {
     ttyBinding.flush(this[kFd]);
-    if (typeof chunk === 'function') {
-      require('process').nextTick(chunk);
-    } else if (typeof encoding === 'function') {
-      require('process').nextTick(encoding);
-    } else if (typeof callback === 'function') {
-      require('process').nextTick(callback);
-    }
-    return this;
+    callback();
   }
 
   clearLine(dir, callback) {

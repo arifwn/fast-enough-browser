@@ -1183,3 +1183,34 @@ ObjectDefineProperty(module.exports, 'promises', {
     return require('fs/promises');
   },
 });
+
+// js-node-streams.
+module.exports._validatePath = validatePath;
+
+function lazyStreams() {
+  return require('internal/fs/streams');
+}
+
+module.exports.createReadStream = function createReadStream(path, options) {
+  return lazyStreams().createReadStream(path, options);
+};
+
+module.exports.createWriteStream = function createWriteStream(path, options) {
+  return lazyStreams().createWriteStream(path, options);
+};
+
+ObjectDefineProperty(module.exports, 'ReadStream', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return lazyStreams().ReadStream;
+  },
+});
+
+ObjectDefineProperty(module.exports, 'WriteStream', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return lazyStreams().WriteStream;
+  },
+});

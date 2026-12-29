@@ -205,46 +205,83 @@ function emitWarning(warning, type, code, constructor) {
 
 // Streams ----------------------------------------------------------------
 
-function stream(fd) {
-  const object = new EventEmitter();
-  defineProperty(object, 'fd', { value: fd, enumerable: true });
+// Hook for reading stdin in chunks: today reads fd 0 via fs.read in a
+// setImmediate turn; replace with loop I/O once the loop's I/O phase lands.
+function readStdinChunk(fd, size, callback) {
+  const fs = require('fs');
+  const { Buffer } = require('buffer');
+  const buf = Buffer.allocUnsafe(size);
+  fs.read(fd, buf, 0, size, null, (err, bytesRead) => {
+    callback(err, bytesRead, buf);
+  });
+}
+
+function attachStdioFields(object, fd) {
+  defineProperty(object, 'fd', { value: fd, enumerable: true, writable: true, configurable: true });
   defineProperty(object, 'isTTY', {
-    get: () => stdio.isTTY(fd) || undefined, enumerable: true,
+    get: () => stdio.isTTY(fd) || undefined,
+    enumerable: true,
     configurable: true,
   });
   if (stdio.isTTY(fd)) {
     defineProperty(object, 'columns', {
-      get: () => stdio.columns(fd), enumerable: true, configurable: true,
+      get: () => stdio.columns(fd),
+      enumerable: true,
+      configurable: true,
     });
   }
   return object;
 }
 
+function inputStream(fd) {
+  const Readable = require('internal/streams/readable');
+  const object = new Readable({
+    autoDestroy: false,
+    read(size) {
+      readStdinChunk(fd, size, (err, bytesRead, buf) => {
+        if (err) {
+          if (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK') {
+            require('internal/timers/main').setImmediate(() => this._read(size));
+            return;
+          }
+          this.destroy(err);
+          return;
+        }
+        if (bytesRead === 0) {
+          this.push(null);
+        } else {
+          this.push(buf.subarray(0, bytesRead));
+        }
+      });
+    },
+  });
+  return attachStdioFields(object, fd);
+}
+
 function outputStream(fd) {
-  const object = stream(fd);
-  object.writable = true;
-  object.write = (chunk, encoding, callback) => {
-    if (typeof encoding === 'function') callback = encoding;
-    let text = chunk;
-    if (typeof chunk !== 'string') {
-      if (!isView(chunk)) {
-        throw invalid('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'],
-                      chunk);
+  const Writable = require('internal/streams/writable');
+  const object = new Writable({
+    decodeStrings: false,
+    autoDestroy: false,
+    write(chunk, encoding, callback) {
+      let text = chunk;
+      if (typeof chunk !== 'string') {
+        if (!isView(chunk)) {
+          callback(invalid('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk));
+          return;
+        }
+        text = decodeUtf8(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
       }
-      text = decodeUtf8(new Uint8Array(chunk.buffer, chunk.byteOffset,
-                                       chunk.byteLength));
-    }
-    stdio.write(fd, text);
-    if (typeof callback === 'function') nextTick(callback);
-    return true;
-  };
-  object.end = (chunk, encoding, callback) => {
-    if (chunk !== undefined && typeof chunk !== 'function') {
-      object.write(chunk, encoding);
-    }
-    stdio.flush(fd);
-  };
-  return object;
+      stdio.write(fd, text);
+      callback();
+    },
+    final(callback) {
+      stdio.flush(fd);
+      callback();
+    },
+  });
+  object._isStdio = true;
+  return attachStdioFields(object, fd);
 }
 
 // Bytes a program writes, as UTF-8 (a bad one is U+FFFD).
@@ -277,9 +314,10 @@ function createStdioStream(fd) {
     defineProperty(ttyStream, 'fd', {
       value: fd, enumerable: true, writable: true, configurable: true,
     });
+    if (fd !== 0) ttyStream._isStdio = true;
     return ttyStream;
   }
-  return fd === 0 ? stream(fd) : outputStream(fd);
+  return fd === 0 ? inputStream(fd) : outputStream(fd);
 }
 
 let stdoutStream;
