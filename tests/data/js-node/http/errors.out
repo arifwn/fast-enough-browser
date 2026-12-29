@@ -1,0 +1,31 @@
+method TypeError ERR_INVALID_HTTP_TOKEN Method must be a valid HTTP token ["GE T"]
+method type TypeError ERR_INVALID_ARG_TYPE The "options.method" property must be of type string. Received type number (5)
+path TypeError ERR_UNESCAPED_CHARACTERS Request path contains unescaped characters
+protocol TypeError ERR_INVALID_PROTOCOL Protocol "ftp:" not supported. Expected "http:"
+https TypeError ERR_INVALID_PROTOCOL Protocol "https:" not supported. Expected "http:"
+url TypeError ERR_INVALID_URL Invalid URL
+host TypeError ERR_INVALID_ARG_TYPE The "options.host" property must be of type string or one of undefined or null. Received type number (5)
+hostname TypeError ERR_INVALID_ARG_TYPE The "options.hostname" property must be of type string or one of undefined or null. Received an instance of Object
+agent TypeError ERR_INVALID_ARG_TYPE The "options.agent" property must be one of Agent-like Object, undefined, or false. Received an instance of Object
+timeout RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be a non-negative finite number. Received -1
+timeout type TypeError ERR_INVALID_ARG_TYPE The "timeout" argument must be of type number. Received type string ('1')
+header crlf TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+header lf TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+header name TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"]
+header name lf TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a
+"]
+header list TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+header odd TypeError ERR_INVALID_ARG_VALUE The argument 'headers' is invalid. Received [ 'a' ]
+header undefined TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "a"
+auth ok [object Object]
+trailer Error ERR_HTTP_TRAILER_INVALID Trailers are invalid with this transfer encoding
+validate  a TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token [""]
+validate 1 a TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["1"]
+validate a é ok 
+validate a Ā TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+validate a 5 ok 
+validate a null ok 
+name label TypeError ERR_INVALID_HTTP_TOKEN Thing must be a valid HTTP token ["a b"]
+35 [ 'ACL', 'BIND', 'CHECKOUT', 'CONNECT' ]
+63 I'm a Teapot OK
+16384 object function

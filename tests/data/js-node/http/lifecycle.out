@@ -1,0 +1,32 @@
+"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n"
+"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n"
+"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n"
+"HTTP/1.1 200 OK\r\nDate: D\r\nConnection: keep-alive\r\nKeep-Alive: timeout=0\r\nContent-Length: 1\r\n\r\nk"
+server timeout function
+req ECONNRESET socket hang up
+response timeout
+200 late
+200 now
+silent ""
+200 waited
+server closed
+still there true
+req ECONNRESET socket hang up
+client gives up mid-body destroyed [
+  'server req aborted',
+  'server res close false',
+  'server req error ECONNRESET aborted',
+  'server req close false'
+]
+client gives up on the response aborted [ 'server req close true', 'server res close false' ]
+server destroys after headers abc, aborted, ECONNRESET aborted, close false [ 'server req close true', 'server res close false' ]
+server destroys at once req ECONNRESET socket hang up [
+  'server req aborted',
+  'server res close false',
+  'server req error ECONNRESET aborted',
+  'server req close false'
+]
+req AbortError ABORT_ERR
+res ECONNRESET aborted
+request signal
+unhandled async handler

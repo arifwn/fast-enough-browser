@@ -1,0 +1,48 @@
+socket reused=false | finish | response 200 OK 1.1 | body "GET /echo HTTP/1.1\nConnection: keep-alive\n\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "POST /echo HTTP/1.1\nConnection: keep-alive\nContent-Length: 4\n\nbody" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "POST /echo HTTP/1.1\nConnection: keep-alive\nTransfer-Encoding: chunked\n\n1\r\na\r\n2\r\nbc\r\n1\r\nd\r\n0\r\n\r\n" true {}
+written
+ended
+socket reused=true | finish | response 200 OK 1.1 | body "PUT /echo HTTP/1.1\nConnection: keep-alive\nTransfer-Encoding: chunked\n\n3\r\none\r\n8\r\ntwothree\r\n0\r\n\r\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "POST /echo HTTP/1.1\nConnection: keep-alive\nContent-Length: 0\n\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "DELETE /echo HTTP/1.1\nConnection: keep-alive\n\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "xGET /echo HTTP/1.1\nConnection: keep-alive\n\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "ignoredGET /echo HTTP/1.1\nX-One: 1\nx-list: a\nx-list: b\ncookie: c=1; d=2\nAuthorization: Basic dXNlcjpww6Rzcw==\nConnection: keep-alive\n\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "GET /echo HTTP/1.1\nA: 1\na: 2\nConnection: keep-alive\n\n" true {}
+text/plain [ 'host', 'content-type', 'x-two' ] [ 'Host', 'Content-Type', 'X-Two' ] true
+true true [ 'host', 'content-type', 'x-two' ]
+ERR_HTTP_HEADERS_SENT Cannot set headers after they are sent to the client
+write after end ERR_STREAM_WRITE_AFTER_END
+socket reused=true | finish | response 200 OK 1.1 | error ERR_STREAM_WRITE_AFTER_END write after end
+socket reused=false | finish | response 200 OK 1.1 | body "POST /echo HTTP/1.1\nConnection: close\nTransfer-Encoding: chunked\n\n2\r\n�\r\n1\r\nz\r\n0\r\nX-T: v\r\n\r\n" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "GET /echo HTTP/1.1\nconnection: close\n\n" true {}
+socket reused=true | finish | response 200 Fine 1.1 | body "hello world" true {"x-sum":"11"}
+socket reused=true | finish | response 200 OK 1.0 | body "until the end" true {}
+socket reused=false | finish | response 200 OK 1.1 | body "bye" true {}
+socket reused=false | finish | response 204 No Content 1.1 | body "" true {}
+socket reused=true | finish | response 304 Not Modified 1.1 | body "" true {}
+socket reused=true | finish | response 200 OK 1.1 | body "" true {}
+socket reused=true | finish | response 404 Not Found 1.1 | body "not found" true {}
+socket reused=true | finish | info 102 Processing {} | info 103 Early Hints {"link":"</a>"} | response 200 OK 1.1 | body "late" true {}
+socket reused=true | continue | info 100 Continue {} | finish | response 200 OK 1.1 | body "e\r\nafter continue\r\n0\r\n\r\n" true {}
+socket reused=true | finish | error ECONNRESET socket hang up
+socket reused=false | finish | response 200 OK 1.1 | res error ECONNRESET aborted false
+socket reused=false | finish | error HPE_INVALID_STATUS Parse Error: Invalid status code
+socket reused=false | finish | response 200 OK 1.1 | body "ok" true {}
+socket reused=false | finish | response 200 OK 1.1 | body "8.1" true {}
+timeout
+socket reused=true | finish | error ECONNRESET socket hang up
+socket reused=false | finish | error undefined took too long
+abort event
+socket reused=false | finish | error ECONNRESET socket hang up
+error ECONNRESET socket hang up
+socket reused=true | finish | error ABORT_ERR The operation was aborted
+error ABORT_ERR The operation was aborted
+[ 'a=1', 'b=2' ] 1, 2 t [ '1', '2' ]
+"GET /echo?q=1 HTTP/1.1\nAuthorization: Basic dTpw\nConnection: keep-alive\n\n"
+upgrade 101 Switching Protocols head true
+request closed
+tunnel ABC
+connect 200 Tunnel  true
+request closed
+tunnel cba
