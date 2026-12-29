@@ -1,0 +1,563 @@
+{
+ "plain": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "servername": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "localhost",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "alpn": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": "h2",
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": "h2",
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "alpn not spoken": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ERR_SSL_NO_APPLICATION_PROTOCOL",
+    "reason": "no application protocol"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL",
+    "reason": "tlsv1 alert no application protocol"
+   },
+   "data": ""
+  }
+ },
+ "alpn not asked": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "alpn callback": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": "b",
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": "b",
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "alpn callback refuses": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ERR_SSL_NO_APPLICATION_PROTOCOL",
+    "reason": "no application protocol"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL",
+    "reason": "tlsv1 alert no application protocol"
+   },
+   "data": ""
+  }
+ },
+ "client certificate": {
+  "server": {
+   "authorized": true,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": "Test Client",
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "no client certificate": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE",
+    "reason": "peer did not return a certificate"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "error": {
+    "name": "Error",
+    "code": "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+    "reason": "tlsv13 alert certificate required"
+   },
+   "data": ""
+  }
+ },
+ "no client certificate, not rejected": {
+  "server": {
+   "authorized": false,
+   "authorizationError": "UNABLE_TO_GET_ISSUER_CERT",
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "unknown client certificate": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ECONNRESET",
+    "message": "socket hang up"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": ""
+  }
+ },
+ "certificate not asked for": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "client refuses": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ECONNRESET",
+    "message": "socket hang up"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "message": "self-signed certificate"
+   },
+   "data": ""
+  }
+ },
+ "version": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ERR_SSL_UNSUPPORTED_PROTOCOL",
+    "reason": "unsupported protocol"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION",
+    "reason": "tlsv1 alert protocol version"
+   },
+   "data": ""
+  }
+ },
+ "no shared cipher": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ERR_SSL_NO_SHARED_CIPHER",
+    "reason": "no shared cipher"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE",
+    "reason": "ssl/tls alert handshake failure"
+   },
+   "data": ""
+  }
+ },
+ "no certificate": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "code": "ERR_SSL_NO_SUITABLE_SIGNATURE_ALGORITHM",
+    "reason": "no suitable signature algorithm"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE",
+    "reason": "ssl/tls alert handshake failure"
+   },
+   "data": ""
+  }
+ },
+ "ec and rsa": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "addContext": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "other.example",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "other.example",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "addContext wildcard": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "x.wild.example",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "other.example",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "addContext no match": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "localhost",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "SNICallback": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "other.example",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "other.example",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "SNICallback default": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "localhost",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "SNICallback without a name": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": false,
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "localhost",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "SNICallback fails": {
+  "server": {
+   "tlsClientError": {
+    "name": "Error",
+    "message": "no localhost"
+   },
+   "destroyed": true
+  },
+  "client": {
+   "error": {
+    "name": "Error",
+    "code": "ECONNRESET",
+    "message": "Client network socket disconnected before secure TLS connection was established"
+   },
+   "data": ""
+  }
+ },
+ "setSecureContext": {
+  "server": {
+   "authorized": false,
+   "authorizationError": null,
+   "alpn": false,
+   "servername": "other.example",
+   "reused": false,
+   "peer": null,
+   "encrypted": true,
+   "sameServer": true
+  },
+  "client": {
+   "authorized": true,
+   "alpn": false,
+   "subject": "other.example",
+   "protocol": "TLSv1.3",
+   "data": "welcome"
+  }
+ },
+ "resumption": [
+  [
+   "client",
+   false
+  ],
+  [
+   "server",
+   false,
+   false
+  ],
+  [
+   "client",
+   true
+  ],
+  [
+   "server",
+   true,
+   false
+  ],
+  [
+   "client",
+   true
+  ],
+  [
+   "server",
+   true,
+   false
+  ]
+ ],
+ "resumption with client certificates": [
+  [
+   "client",
+   false
+  ],
+  [
+   "server",
+   false,
+   true
+  ],
+  [
+   "client",
+   true
+  ],
+  [
+   "server",
+   true,
+   true
+  ],
+  [
+   "client",
+   true
+  ],
+  [
+   "server",
+   true,
+   true
+  ]
+ ],
+ "resumption on TLS 1.2": [
+  [
+   "server",
+   false,
+   false
+  ],
+  [
+   "client",
+   false
+  ],
+  [
+   "client",
+   true
+  ],
+  [
+   "server",
+   true,
+   false
+  ],
+  [
+   "client",
+   true
+  ],
+  [
+   "server",
+   true,
+   false
+  ]
+ ],
+ "timeout": {
+  "name": "Error",
+  "code": "ERR_TLS_HANDSHAKE_TIMEOUT",
+  "message": "TLS handshake timeout"
+ },
+ "upgraded": "upgraded"
+}

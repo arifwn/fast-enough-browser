@@ -1,0 +1,842 @@
+{
+ "ok": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "servername": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": "localhost",
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "host name": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "no ca": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+   "message": "unable to verify the first certificate"
+  },
+  "data": ""
+ },
+ "no ca, not rejected": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": false,
+  "authorizationError": "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "wrong ca": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+   "message": "unable to verify the first certificate"
+  },
+  "data": ""
+ },
+ "ca, not rejected": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "self-signed": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "DEPTH_ZERO_SELF_SIGNED_CERT",
+   "message": "self-signed certificate"
+  },
+  "data": ""
+ },
+ "self-signed, not rejected": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": false,
+  "authorizationError": "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "self-signed as ca": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "expired": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "CERT_HAS_EXPIRED",
+   "message": "certificate has expired"
+  },
+  "data": ""
+ },
+ "expired, not rejected": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": false,
+  "authorizationError": "CERT_HAS_EXPIRED",
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "other name": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "ERR_TLS_CERT_ALTNAME_INVALID",
+   "message": "Hostname/IP does not match certificate's altnames: IP: 127.0.0.1 is not in the cert's list: ",
+   "reason": "IP: 127.0.0.1 is not in the cert's list: ",
+   "host": "127.0.0.1"
+  },
+  "data": ""
+ },
+ "other name, not rejected": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": false,
+  "authorizationError": "ERR_TLS_CERT_ALTNAME_INVALID",
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "other name asked": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": "other.example",
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "wildcard": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": "a.wild.example",
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "own check refuses": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "message": "no 127.0.0.1 localhost"
+  },
+  "data": ""
+ },
+ "own check accepts": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "chain": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "chain, no ca": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+   "message": "unable to get local issuer certificate"
+  },
+  "data": ""
+ },
+ "ec": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "alpn": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": "http/1.1",
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "alpn as buffer": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": "h2",
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "alpn not spoken": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "tls 1.2": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.2",
+  "cipher": {
+   "name": "ECDHE-RSA-AES128-GCM-SHA256",
+   "standardName": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+   "version": "TLSv1.2"
+  },
+  "reused": false,
+  "session": true,
+  "data": "hello"
+ },
+ "version refused": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION",
+   "library": "SSL routines",
+   "reason": "tlsv1 alert protocol version"
+  },
+  "data": ""
+ },
+ "client certificate": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "Test Client"
+ },
+ "encrypted key": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "error": {
+   "name": "Error",
+   "code": "ERR_SSL_SSL/TLS_ALERT_UNSUPPORTED_CERTIFICATE",
+   "library": "SSL routines",
+   "reason": "ssl/tls alert unsupported certificate"
+  },
+  "data": ""
+ },
+ "no client certificate": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "error": {
+   "name": "Error",
+   "code": "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+   "library": "SSL routines",
+   "reason": "tlsv13 alert certificate required"
+  },
+  "data": ""
+ },
+ "half close": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "got 100000"
+ },
+ "server ends first": {
+  "events": [
+   "connect",
+   "ready",
+   "secureConnect",
+   "end",
+   "close"
+  ],
+  "authorized": true,
+  "authorizationError": null,
+  "alpn": false,
+  "servername": false,
+  "protocol": "TLSv1.3",
+  "cipher": {
+   "name": "TLS_AES_256_GCM_SHA384",
+   "standardName": "TLS_AES_256_GCM_SHA384",
+   "version": "TLSv1.3"
+  },
+  "reused": false,
+  "session": true,
+  "data": "bye"
+ },
+ "not tls": {
+  "events": [
+   "connect",
+   "ready",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "ERR_SSL_WRONG_VERSION_NUMBER",
+   "library": "SSL routines",
+   "reason": "wrong version number"
+  },
+  "data": ""
+ },
+ "closed early": {
+  "events": [
+   "connect",
+   "ready",
+   "end",
+   "close"
+  ],
+  "error": {
+   "name": "Error",
+   "code": "ECONNRESET",
+   "message": "Client network socket disconnected before secure TLS connection was established",
+   "host": "127.0.0.1"
+  },
+  "data": ""
+ },
+ "certificate ok": {
+  "leaf": {
+   "subject": {
+    "C": "ID",
+    "O": "fastenough tests",
+    "OU": "server",
+    "CN": "localhost"
+   },
+   "issuer": {
+    "C": "ID",
+    "O": "fastenough tests",
+    "CN": "Test CA"
+   },
+   "subjectaltname": "DNS:localhost, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1",
+   "ca": false,
+   "modulus": "A63C5D60F423B27C378BDCF6F66A5555E12948A5DC559C7B8BE2F58931CAFB4770059DC5550E8BF0CC547FFEB846618BA11651620593E62FF3D0AD76E5523E48B819615FA97288F5AF3C3CBBABA7AA9EBFEE4301963B712F53AD2897B53C89247B2E3D755120505DECE8CDEAFB8053CB069299F4E2216FA1FC8A028547D98FB10AA1C84C8B198678DA0EE9958BFF5D153A70E09043B2801E2D032EC6508617317CCB1CAB2A938033C136C8BCEB10B2261E326B3386205D4A7DC7BF6A6178F99BC187C1153BCFDB97ABB0BD9FDC977DF93764F2F01E7A7B74E619BC8F2BA4C33DCBCFAB821AD7C77C4CCC3656E8777B389C611C8EF7BD890A7BA1EEB3D7B28967",
+   "exponent": "0x10001",
+   "bits": 2048,
+   "fingerprint": "83:AA:4A:1F:39:B9:D7:F8:A9:36:D8:BA:7E:61:7C:CA:8E:13:44:4D",
+   "fingerprint256": "20:DC:7A:8A:B4:5E:4C:32:24:55:12:4C:DB:99:62:C3:53:0B:F4:B9:6A:7C:62:6E:1E:5F:CE:FC:3A:6B:BE:A2",
+   "serialNumber": "63489137A36FC77470594EA98DF36B9782FDCC34",
+   "ext_key_usage": [
+    "1.3.6.1.5.5.7.3.1"
+   ],
+   "valid_from": "Dec 29 14:05:36 2026 GMT",
+   "valid_to": "Dec  5 14:05:36 2126 GMT",
+   "keys": [
+    "subject",
+    "issuer",
+    "subjectaltname",
+    "infoAccess",
+    "ca",
+    "modulus",
+    "exponent",
+    "pubkey",
+    "bits",
+    "valid_from",
+    "valid_to",
+    "fingerprint",
+    "fingerprint256",
+    "fingerprint512",
+    "ext_key_usage",
+    "serialNumber",
+    "raw",
+    "asn1Curve",
+    "nistCurve"
+   ],
+   "pubkey": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApjxdYPQjsnw3i9z29mpVVeEpSKXcVZx7i+L1iTHK+0dwBZ3FVQ6L8MxUf/64RmGLoRZRYgWT5i/z0K125VI+SLgZYV+pcoj1rzw8u6unqp6/7kMBljtxL1OtKJe1PIkkey49dVEgUF3s6M3q+4BTywaSmfTiIW+h/IoChUfZj7EKochMixmGeNoO6ZWL/10VOnDgkEOygB4tAy7GUIYXMXzLHKsqk4AzwTbIvOsQsiYeMmszhiBdSn3Hv2phePmbwYfBFTvP25ersL2f3Jd9+Tdk8vAeent05hm8jyukwz3Lz6uCGtfHfEzMNlbod3s4nGEcjve9iQp7oe6z17KJZwIDAQAB",
+   "raw": 954
+  },
+  "chain": [
+   "localhost",
+   "Test CA"
+  ],
+  "rootIsItsOwn": true,
+  "own": {}
+ },
+ "after close ok": [
+  null,
+  null,
+  null
+ ],
+ "certificate ec": {
+  "leaf": {
+   "subject": {
+    "CN": "localhost"
+   },
+   "issuer": {
+    "C": "ID",
+    "O": "fastenough tests",
+    "CN": "Test CA"
+   },
+   "subjectaltname": "DNS:localhost, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1",
+   "ca": false,
+   "bits": 256,
+   "fingerprint": "9E:A2:CF:45:99:8E:B6:95:9C:F5:B9:D0:C7:95:AF:03:17:E6:A4:B6",
+   "fingerprint256": "85:88:FD:43:EA:8B:7F:2F:B2:E7:7D:20:F4:7D:50:72:59:3D:2B:52:74:3E:78:01:ED:86:08:4F:70:F7:32:B7",
+   "serialNumber": "63489137A36FC77470594EA98DF36B9782FDCC38",
+   "ext_key_usage": [
+    "1.3.6.1.5.5.7.3.1"
+   ],
+   "asn1Curve": "prime256v1",
+   "nistCurve": "P-256",
+   "valid_from": "Dec 29 14:05:37 2026 GMT",
+   "valid_to": "Dec  5 14:05:37 2126 GMT",
+   "keys": [
+    "subject",
+    "issuer",
+    "subjectaltname",
+    "infoAccess",
+    "ca",
+    "modulus",
+    "exponent",
+    "pubkey",
+    "bits",
+    "valid_from",
+    "valid_to",
+    "fingerprint",
+    "fingerprint256",
+    "fingerprint512",
+    "ext_key_usage",
+    "serialNumber",
+    "raw",
+    "asn1Curve",
+    "nistCurve"
+   ],
+   "pubkey": "BGN/3bzCq5M3bMJ/nU4io7Mm3zBKEsmzhFK5W9DBK1MVovdtZDbCDfIz+CnSy5zTZ8DRWN6NAcHDK1STAXzCFbA=",
+   "raw": 694
+  },
+  "chain": [
+   "localhost",
+   "Test CA"
+  ],
+  "rootIsItsOwn": true,
+  "own": {}
+ },
+ "after close ec": [
+  null,
+  null,
+  null
+ ],
+ "certificate chain": {
+  "leaf": {
+   "subject": {
+    "CN": "localhost"
+   },
+   "issuer": {
+    "CN": "Test Intermediate"
+   },
+   "subjectaltname": "DNS:localhost, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1",
+   "ca": false,
+   "modulus": "9EFEC6529EDCC9AECE60D8676899EFA45DE6FF8833CE5E66A889E8619B988232CAB3FB5B626F4C948CF513B1D0EA9EF00D544464776CB278DE903EE6158FB07DAB84ADD74B45EFE01EA846533A7FEBC4E0C177B597A660AD6404480ACE0E1FC5ED2072F611DD14621A8D96BF14600EAD9522322D9E514EB24DBEC37D93CA9188382EEF51486EBB4AA47D8911F58BB64EAC20C3E70F772F28916BA8E7D0E4B19E9AA396441C42AD5D0D383DB35FAB2EB49C4A674A604C964D7D514D0812F65205FC35CE61D4C82645C76A5DFC5528449FC0072DD89EB4E2887FC79B3217DE751F9FE504A22990B66663EACA44BEE3DCCC2A8A1E70B138D04026535E5731A331AD",
+   "exponent": "0x10001",
+   "bits": 2048,
+   "fingerprint": "93:C3:48:40:1F:AA:D0:3B:DD:4D:24:E6:BA:FB:F2:F5:D9:D6:0F:10",
+   "fingerprint256": "9E:CD:06:70:5B:5F:2B:31:F1:3C:4E:27:A7:A2:AD:E5:E3:30:AC:96:55:02:AB:FB:0E:C8:6A:9F:77:1C:CC:B6",
+   "serialNumber": "63489137A36FC77470594EA98DF36B9782FDCC3A",
+   "ext_key_usage": [
+    "1.3.6.1.5.5.7.3.1"
+   ],
+   "valid_from": "Dec 29 14:05:37 2026 GMT",
+   "valid_to": "Dec  5 14:05:37 2126 GMT",
+   "keys": [
+    "subject",
+    "issuer",
+    "subjectaltname",
+    "infoAccess",
+    "ca",
+    "modulus",
+    "exponent",
+    "pubkey",
+    "bits",
+    "valid_from",
+    "valid_to",
+    "fingerprint",
+    "fingerprint256",
+    "fingerprint512",
+    "ext_key_usage",
+    "serialNumber",
+    "raw",
+    "asn1Curve",
+    "nistCurve"
+   ],
+   "pubkey": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnv7GUp7cya7OYNhnaJnvpF3m/4gzzl5mqInoYZuYgjLKs/tbYm9MlIz1E7HQ6p7wDVREZHdssnjekD7mFY+wfauErddLRe/gHqhGUzp/68TgwXe1l6ZgrWQESArODh/F7SBy9hHdFGIajZa/FGAOrZUiMi2eUU6yTb7DfZPKkYg4Lu9RSG67SqR9iRH1i7ZOrCDD5w93LyiRa6jn0OSxnpqjlkQcQq1dDTg9s1+rLrScSmdKYEyWTX1RTQgS9lIF/DXOYdTIJkXHal38VShEn8AHLdietOKIf8ebMhfedR+f5QSiKZC2ZmPqykS+49zMKooecLE40EAmU15XMaMxrQIDAQAB",
+   "raw": 867
+  },
+  "chain": [
+   "localhost",
+   "Test Intermediate",
+   "Test CA"
+  ],
+  "rootIsItsOwn": true,
+  "own": {}
+ },
+ "after close chain": [
+  null,
+  null,
+  null
+ ],
+ "session first": {
+  "reused": false,
+  "authorized": true,
+  "session": true
+ },
+ "session again": {
+  "reused": true,
+  "authorized": true,
+  "session": true
+ }
+}

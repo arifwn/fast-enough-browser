@@ -1,0 +1,242 @@
+{
+ "identities": [
+  null,
+  null,
+  null,
+  null,
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: a.b.wild.example. is not in the cert's altnames: DNS:*.wild.example",
+   "Host: a.b.wild.example. is not in the cert's altnames: DNS:*.wild.example",
+   "a.b.wild.example"
+  ],
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: wild.example. is not in the cert's altnames: DNS:*.wild.example",
+   "Host: wild.example. is not in the cert's altnames: DNS:*.wild.example",
+   "wild.example"
+  ],
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: foo.com. is not in the cert's altnames: DNS:*.com",
+   "Host: foo.com. is not in the cert's altnames: DNS:*.com",
+   "foo.com"
+  ],
+  null,
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: fab.example.com. is not in the cert's altnames: DNS:*a*.example.com",
+   "Host: fab.example.com. is not in the cert's altnames: DNS:*a*.example.com",
+   "fab.example.com"
+  ],
+  null,
+  null,
+  null,
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: IP: 1.2.3.4 is not in the cert's list: ",
+   "IP: 1.2.3.4 is not in the cert's list: ",
+   "1.2.3.4"
+  ],
+  null,
+  null,
+  null,
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: IP: ::1 is not in the cert's list: ",
+   "IP: ::1 is not in the cert's list: ",
+   "::1"
+  ],
+  null,
+  null,
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: c.example. is not cert's CN: b.example,a.example",
+   "Host: c.example. is not cert's CN: b.example,a.example",
+   "c.example"
+  ],
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name",
+   "Cert does not contain a DNS name",
+   "a.example"
+  ],
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: a.example. is not in the cert's altnames: DNS:b.example",
+   "Host: a.example. is not in the cert's altnames: DNS:b.example",
+   "a.example"
+  ],
+  null,
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name",
+   "Cert does not contain a DNS name",
+   "a.example"
+  ],
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: a.example. is not in the cert's altnames: DNS:a..example",
+   "Host: a.example. is not in the cert's altnames: DNS:a..example",
+   "a.example"
+  ],
+  [
+   "ERR_TLS_CERT_ALTNAME_INVALID",
+   "Hostname/IP does not match certificate's altnames: Host: a.example. is not in the cert's altnames: DNS:\"x, DNS:a.example\"",
+   "Host: a.example. is not in the cert's altnames: DNS:\"x, DNS:a.example\"",
+   "a.example"
+  ],
+  null
+ ],
+ "bad ca": "ok",
+ "bad key": [
+  "Error",
+  "ERR_OSSL_UNSUPPORTED",
+  "error:1E08010C:DECODER routines::unsupported"
+ ],
+ "bad cert": [
+  "Error",
+  "ERR_OSSL_PEM_NO_START_LINE",
+  "error:0480006C:PEM routines::no start line"
+ ],
+ "other key": [
+  "Error",
+  "ERR_OSSL_X509_KEY_VALUES_MISMATCH",
+  "error:05800074:x509 certificate routines::key values mismatch"
+ ],
+ "no passphrase": [
+  "Error",
+  "ERR_OSSL_BAD_DECRYPT",
+  "error:1C800064:Provider routines::bad decrypt"
+ ],
+ "wrong passphrase": [
+  "Error",
+  "ERR_OSSL_BAD_DECRYPT",
+  "error:1C800064:Provider routines::bad decrypt"
+ ],
+ "passphrase": "ok",
+ "key object": "ok",
+ "no cipher": [
+  "Error",
+  "ERR_SSL_NO_CIPHER_MATCH",
+  "error:0A0000B9:SSL routines::no cipher match"
+ ],
+ "minimum": [
+  "TypeError",
+  "ERR_TLS_INVALID_PROTOCOL_VERSION",
+  "\"x\" is not a valid minimum TLS protocol version"
+ ],
+ "maximum": [
+  "TypeError",
+  "ERR_TLS_INVALID_PROTOCOL_VERSION",
+  "\"SSLv3\" is not a valid maximum TLS protocol version"
+ ],
+ "method and version": [
+  "TypeError",
+  "ERR_TLS_PROTOCOL_VERSION_CONFLICT",
+  "TLS protocol version \"TLSv1.2\" conflicts with secureProtocol \"TLSv1_2_method\""
+ ],
+ "method": [
+  "TypeError",
+  "ERR_TLS_INVALID_PROTOCOL_METHOD",
+  "Unknown method: x"
+ ],
+ "old method": [
+  "TypeError",
+  "ERR_TLS_INVALID_PROTOCOL_METHOD",
+  "SSLv3 methods disabled"
+ ],
+ "key type": [
+  "TypeError",
+  "ERR_INVALID_ARG_TYPE",
+  "The \"options.key\" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)"
+ ],
+ "ca type": [
+  "TypeError",
+  "ERR_INVALID_ARG_TYPE",
+  "The \"options.ca\" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object"
+ ],
+ "cert type": [
+  "TypeError",
+  "ERR_INVALID_ARG_TYPE",
+  "The \"options.cert\" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)"
+ ],
+ "ciphers type": [
+  "TypeError",
+  "ERR_INVALID_ARG_TYPE",
+  "The \"options.ciphers\" property must be of type string. Received type number (5)"
+ ],
+ "curve": [
+  "Error",
+  "ERR_CRYPTO_OPERATION_FAILED",
+  "Failed to set ECDH curve"
+ ],
+ "typed array": "ok",
+ "alpn": [
+  "02683208687474702f312e31",
+  "",
+  [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   "The byte length of the protocol at index 0 exceeds the maximum length. It must be <= 255. Received 256"
+  ],
+  [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   "The \"string\" argument must be of type string or an instance of Buffer or ArrayBuffer. Received type number (1)"
+  ],
+  "026832",
+  null
+ ],
+ "connect": [
+  "ok",
+  "ok",
+  [
+   "RangeError",
+   "ERR_SOCKET_BAD_PORT",
+   "Port should be >= 0 and < 65536. Received type number (-1)."
+  ],
+  [
+   "TypeError",
+   "ERR_MISSING_ARGS",
+   "The \"options\" or \"port\" or \"path\" argument must be specified"
+  ],
+  [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   "The \"options.checkServerIdentity\" property must be of type function. Received type number (5)"
+  ]
+ ],
+ "defaults": [
+  "TLSv1.2",
+  "TLSv1.3",
+  "auto",
+  3,
+  600
+ ],
+ "before": [
+  true,
+  true,
+  "opening",
+  false,
+  true,
+  null,
+  null,
+  {},
+  "undefined",
+  false,
+  "undefined",
+  true
+ ],
+ "refused": [
+  "ECONNREFUSED",
+  "connect ECONNREFUSED 127.0.0.1",
+  [
+   "errno",
+   "code",
+   "syscall",
+   "address",
+   "port"
+  ]
+ ]
+}
