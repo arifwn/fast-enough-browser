@@ -1,0 +1,26 @@
+# `file: subtest` lines of WPT streams tests that fail, by cause (test_wpt.py).
+
+# Node has no `type: 'owning'` (a tentative proposal), nor VideoFrame.
+streams/readable-streams/owning-type-video-frame.tentative.any.js: ReadableStream of type owning should close serialized chunks
+streams/readable-streams/owning-type-video-frame.tentative.any.js: ReadableStream of type owning should transfer JS chunks with transferred values
+streams/readable-streams/owning-type-video-frame.tentative.any.js: ReadableStream of type owning should error when trying to enqueue not serializable values
+streams/readable-streams/owning-type-video-frame.tentative.any.js: ReadableStream of type owning should clone serializable objects when teeing
+streams/readable-streams/owning-type-video-frame.tentative.any.js: ReadableStream of type owning should clone JS Objects with serializables when teeing
+streams/readable-streams/owning-type.tentative.any.js: ReadableStream can be constructed with owning type
+streams/readable-streams/owning-type.tentative.any.js: ReadableStream of type owning should call start with a ReadableStreamDefaultController
+streams/readable-streams/owning-type.tentative.any.js: ReadableStream should be able to call enqueue with an empty transfer list
+streams/readable-streams/owning-type.tentative.any.js: ReadableStream should check transfer parameter
+streams/readable-streams/owning-type.tentative.any.js: ReadableStream of type owning should transfer enqueued chunks
+
+# There is no WebAssembly, the only way to make a buffer that cannot be transferred.
+streams/readable-byte-streams/non-transferable-buffers.any.js: ReadableStream with byte source: read() with a non-transferable buffer
+streams/readable-byte-streams/non-transferable-buffers.any.js: ReadableStream with byte source: fill() with a non-transferable buffer
+streams/readable-byte-streams/non-transferable-buffers.any.js: ReadableStream with byte source: enqueue() with a non-transferable buffer
+streams/readable-byte-streams/non-transferable-buffers.any.js: ReadableStream with byte source: respondWithNewView() with a non-transferable buffer
+
+# As in Node, ReadableStream.from takes a string; the standard wants an object.
+streams/readable-streams/from.any.js: ReadableStream.from throws on invalid iterables; specifically a string
+
+# As in Node, a signal is checked by duck typing, so AbortSignal.prototype gets through to its getter, whose error internal/errors makes a TypeError subclass.
+streams/piping/abort.any.js: a signal argument '[object AbortSignal]' should cause pipeTo() to reject
+streams/piping/pipe-through.any.js: invalid values of signal should throw; specifically '[object AbortSignal]'
