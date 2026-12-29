@@ -24,13 +24,12 @@ from . import (
     parse_test,
     run_test,
 )
+from .times import TIMES_FILE, plan_chunks, read_times, write_times
 
 __all__ = ["main"]
 
 #: The reference engine's expected failures, relative to a repository checkout.
 DEFAULT_EXPECTED = Path("tests/js/conformance/test262_expected_failures.txt")
-
-_CHUNK = 50
 
 
 def _settle_process(memory: int | None, tz: str) -> None:
@@ -64,28 +63,37 @@ def _run_chunk(
     seconds: float,
     memory: int | None = None,
     tz: str = "host",
-) -> list[Result]:
+) -> tuple[list[Result], dict[str, float]]:
+    """The results of *paths*, and the seconds each of them took."""
     from fastenough.js.api.engine import get_engine
 
     _settle_process(memory, tz)
     executor = ApiExecutor(get_engine(engine), steps=steps, seconds=seconds)
     results: list[Result] = []
+    times: dict[str, float] = {}
     for path in paths:
+        started = time.perf_counter()
         results.extend(run_test(Path(root), path, executor))
-    return results
+        times[path] = time.perf_counter() - started
+    return results, times
 
 
-def _results(args: argparse.Namespace, paths: list[str]) -> list[Result]:
+def _results(
+    args: argparse.Namespace, chunks: list[list[str]], times: dict[str, float]
+) -> list[Result]:
+    """Run *chunks* in order; each file's seconds go into *times* as it ends."""
     root = str(args.test262)
     run = (args.engine, args.steps, args.seconds, args.memory, args.tz)
     results: list[Result] = []
+    total = sum(map(len, chunks))
     done = 0
     if args.jobs == 1:
-        for start in range(0, len(paths), _CHUNK):
-            chunk = paths[start : start + _CHUNK]
-            results.extend(_run_chunk(root, chunk, *run))
+        for chunk in chunks:
+            chunk_results, chunk_times = _run_chunk(root, chunk, *run)
+            results.extend(chunk_results)
+            times.update(chunk_times)
             done += len(chunk)
-            _progress(done, len(paths))
+            _progress(done, total)
         return results
     # A worker that dies (a crash in C, the out-of-memory killer) breaks the
     # whole pool and fails every task not finished. Those files are run again
@@ -93,29 +101,33 @@ def _results(args: argparse.Namespace, paths: list[str]) -> list[Result]:
     # found and counted as failing.
     unfinished: list[str] = []
     context = multiprocessing.get_context("forkserver")
-    chunks = [paths[i : i + _CHUNK] for i in range(0, len(paths), _CHUNK)]
     with concurrent.futures.ProcessPoolExecutor(args.jobs, mp_context=context) as pool:
         futures = {pool.submit(_run_chunk, root, c, *run): c for c in chunks}
         for future in concurrent.futures.as_completed(futures):
             try:
-                chunk_results = future.result()
+                chunk_results, chunk_times = future.result()
             except concurrent.futures.process.BrokenProcessPool:
                 unfinished.extend(futures[future])
                 continue
             results.extend(chunk_results)
-            done += len({result.path for result in chunk_results})
-            _progress(done, len(paths))
+            times.update(chunk_times)
+            done += len(futures[future])
+            _progress(done, total)
     pool = concurrent.futures.ProcessPoolExecutor(1, mp_context=context)
     try:
         for path in sorted(unfinished):
             try:
-                results.extend(pool.submit(_run_chunk, root, [path], *run).result())
+                future = pool.submit(_run_chunk, root, [path], *run)
+                chunk_results, chunk_times = future.result()
             except concurrent.futures.process.BrokenProcessPool:
                 results.extend(_died(args.test262, path))
                 pool.shutdown()
                 pool = concurrent.futures.ProcessPoolExecutor(1, mp_context=context)
+            else:
+                results.extend(chunk_results)
+                times.update(chunk_times)
             done += 1
-            _progress(done, len(paths))
+            _progress(done, total)
     finally:
         pool.shutdown()
     return results
@@ -131,6 +143,24 @@ def _died(root: Path, path: str) -> list[Result]:
 def _progress(done: int, total: int) -> None:
     if sys.stderr.isatty():
         print(f"\r{done}/{total}", end="", file=sys.stderr, flush=True)
+
+
+def _save_times(path: Path, engine: str, times: dict[str, float]) -> None:
+    if not times:
+        return
+    try:
+        write_times(path, engine, times)
+    except OSError as error:  # a read-only checkout: the results still count
+        print(f"the times were not saved: {error}", file=sys.stderr)
+
+
+def _print_slowest(times: dict[str, float], count: int) -> None:
+    slowest = sorted(times.items(), key=lambda item: item[1], reverse=True)[:count]
+    if slowest:
+        share = sum(seconds for _, seconds in slowest) / (sum(times.values()) or 1)
+        print(f"slowest {len(slowest)} files ({share:.0%} of the time):")
+        for path, seconds in slowest:
+            print(f"  {seconds:7.1f} s  {path}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -167,11 +197,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--show", type=int, default=20, help="how many surprises to print"
     )
+    parser.add_argument(
+        "--slowest", type=int, default=10, help="how many slow files to print"
+    )
     args = parser.parse_args(argv)
 
     started = time.monotonic()
     paths = list(find_tests(args.test262, args.paths))
-    results = _results(args, paths)
+    times_file = args.test262 / TIMES_FILE
+    chunks = plan_chunks(paths, read_times(times_file, args.engine), args.jobs)
+    times: dict[str, float] = {}
+    try:
+        results = _results(args, chunks, times)
+    finally:  # an interrupted run has times too
+        _save_times(times_file, args.engine, times)
     results.sort(key=lambda result: result.key)
     if sys.stderr.isatty():
         print(file=sys.stderr)
@@ -179,6 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     counts = collections.Counter(result.outcome for result in results)
     summary = ", ".join(f"{outcome} {counts[outcome]}" for outcome in sorted(counts))
     print(f"{len(paths)} files: {summary} ({time.monotonic() - started:.0f} s)")
+    _print_slowest(times, args.slowest)
 
     expected = ExpectedFailures.read(args.expected)
     if args.update:
