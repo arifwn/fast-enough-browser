@@ -1,0 +1,57 @@
+{
+  "ping_pong": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js', ['a', 'b']);\nlet n = 0;\nc.on('message', (m) => {\n  console.log(JSON.stringify(m));\n  if (++n < 5) c.send({ n });\n  else c.disconnect();\n});\nc.on('exit', (code) => console.log('exit', code, c.connected));\n",
+    "child.js": "process.on('message', (m) => process.send({ pong: m.n }));\nprocess.send({ args: process.argv.slice(2), connected: process.connected, has: typeof process.channel });\n"
+  },
+  "a_thousand_messages_in_order": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nlet next = 0;\nc.on('message', (m) => {\n  if (m !== next++) console.log('out of order', m, next);\n  if (next === 1000) { console.log('all'); c.disconnect(); }\n});\nfor (let i = 0; i < 1000; i++) c.send(i);\n",
+    "child.js": "process.on('message', (m) => {\n  process.send(m);\n});\n"
+  },
+  "large_messages": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nconst big = '\u00e9\\u2028x\\n'.repeat(200000);\nc.on('message', (m) => { console.log(m.length, m === big); c.disconnect(); });\nconsole.log(c.send(big), c.send('small', () => console.log('sent')));\n",
+    "child.js": "process.once('message', (m) => process.send(m));\n"
+  },
+  "send_after_disconnect": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nc.on('error', (e) => console.log('error', e.code, e.message));\nc.on('disconnect', () => console.log('disconnect'));\nc.on('spawn', () => {\n  c.disconnect();\n  console.log(c.connected, c.send('x'));\n  console.log(c.send('y', (e) => console.log('callback', e.code, e.message)));\n  c.disconnect();\n});\nc.on('exit', (code) => console.log('exit', code));\n",
+    "child.js": "process.on('disconnect', () => console.log('child disconnect', process.connected, process.channel));\n"
+  },
+  "child_exits_on_disconnect": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nc.on('message', () => c.disconnect());\nc.on('exit', (code) => console.log('exit', code));\n",
+    "child.js": "process.on('disconnect', () => { console.log('bye'); process.exit(3); });\nprocess.send('up');\nsetInterval(() => {}, 1000);\n"
+  },
+  "child_without_listeners_ends": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nc.on('message', (m) => console.log(m));\nc.on('exit', (code) => console.log('exit', code, c.connected === true));\nc.on('close', () => console.log('close'));\n",
+    "child.js": "process.send('hello');\n"
+  },
+  "channel_unref": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nc.on('message', (m) => console.log(m));\nc.on('close', (code) => console.log('close', code));\n",
+    "child.js": "process.on('message', () => {});\nprocess.send(typeof process.channel.unref);\nprocess.channel.unref();\n"
+  },
+  "removed_listener_lets_the_child_end": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nc.on('close', (code) => console.log('close', code));\nc.send('one');\n",
+    "child.js": "process.once('message', (m) => console.log('got', m));\n"
+  },
+  "not_forked": {
+    "main.js": "const cp = require('child_process');\nconsole.log(process.send, process.connected, process.channel, process.disconnect);\n"
+  },
+  "silent": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js', { silent: true });\nlet out = '', err = '';\nc.stdout.on('data', (d) => { out += d; });\nc.stderr.on('data', (d) => { err += d; });\nc.on('close', (code) => console.log(JSON.stringify([out, err, code, c.stdin !== null, c.stdio.length])));\n",
+    "child.js": "console.log('out');\nconsole.error('err');\n"
+  },
+  "output_of_a_waiting_child_is_seen": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js', [], { stdio: 'pipe' });\nc.stdout.on('data', (d) => { console.log('saw', String(d).trim()); c.send('stop'); });\n",
+    "child.js": "process.on('message', () => process.disconnect());\nconsole.log('waiting');\n"
+  },
+  "env_and_cwd": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('../child.js', { cwd: 'sub', env: { A: 'b' } });\nc.on('message', (m) => console.log(m));\n",
+    "child.js": "process.send([process.cwd().endsWith('sub'), process.env.A, process.env.NODE_CHANNEL_FD === undefined]);\n"
+  },
+  "a_grandchild": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.fork('child.js');\nc.on('message', (m) => console.log(m));\n",
+    "child.js": "const cp = require('child_process');\nconst out = cp.execFileSync('sh', ['-c', 'echo \"${NODE_CHANNEL_FD-unset}\"'], { env: process.env });\nprocess.send(String(out).trim());\n"
+  },
+  "errors": {
+    "main.js": "const cp = require('child_process');\nconst bad = [\n  () => cp.fork(5), () => cp.fork('child.js', 5),\n  () => cp.fork('child.js', { stdio: ['pipe', 'pipe', 'pipe'] }),\n];\nfor (const f of bad) {\n  try { f(); console.log('no error'); } catch (e) { console.log(e.name, e.code, e.message); }\n}\nconst c = cp.fork('child.js');\nfor (const value of [undefined, () => 1, Symbol('s')]) {\n  try { c.send(value); } catch (e) { console.log(e.name, e.code); }\n}\ntry { c.send({}, {}); } catch (e) { console.log(e.name, e.code, e.message); }\nc.disconnect();\n",
+    "child.js": "\n"
+  }
+}

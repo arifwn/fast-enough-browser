@@ -1,0 +1,74 @@
+{
+  "cat": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('cat');\nlet out = '';\nc.stdout.setEncoding('utf8').on('data', (d) => { out += d; });\nc.stdin.write('hello ');\nc.stdin.write(Buffer.from('world'));\nc.stdin.end(' !', () => console.log('flushed'));\nc.on('close', (code, signal) => console.log(JSON.stringify(out), code, signal, c.stdin.bytesWritten, c.stdout.bytesRead));\n"
+  },
+  "pipe_into_a_file": {
+    "main.js": "const cp = require('child_process');\nconst fs = require('fs');\nconst c = cp.spawn('printf', ['one\\\\ntwo\\\\n']);\nconst file = fs.createWriteStream('out.txt');\nc.stdout.pipe(file);\nfile.on('close', () => console.log(JSON.stringify(fs.readFileSync('out.txt', 'utf8'))));\n"
+  },
+  "large_output_with_backpressure": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'head -c 8388608 /dev/zero']);\nlet total = 0, paused = 0;\nc.stdout.on('data', (d) => {\n  total += d.length;\n  if (paused < 3) { paused++; c.stdout.pause(); setTimeout(() => c.stdout.resume(), 20); }\n});\nc.on('close', (code) => console.log(total, code));\n"
+  },
+  "large_input_to_a_slow_reader": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'sleep 0.2; wc -c']);\nconst more = c.stdin.write(Buffer.alloc(8388608, 1));\nconsole.log(more);\nc.stdin.on('drain', () => console.log('drain'));\nc.stdin.end();\nc.stdout.on('data', (d) => console.log(String(d).trim()));\n"
+  },
+  "pipeline_between_children": {
+    "main.js": "const cp = require('child_process');\nconst a = cp.spawn('printf', ['b\\\\na\\\\n']);\nconst b = cp.spawn('sort', [], { stdio: [a.stdout, 'pipe', 'inherit'] });\nb.stdout.on('data', (d) => process.stdout.write(d));\n"
+  },
+  "inherit_and_ignore": {
+    "main.js": "const cp = require('child_process');\nconsole.log('before');\nconst a = cp.spawn('sh', ['-c', 'echo out; echo err >&2'], { stdio: 'inherit' });\nconst made = [a.stdin, a.stdout, a.stderr, a.stdio];\na.on('close', () => {\n  console.log(made);\n  const b = cp.spawn('sh', ['-c', 'cat; echo gone; echo gone >&2'], { stdio: 'ignore' });\n  b.on('close', (code) => {\n    console.log('ignored', code, b.stdio);\n    const c = cp.spawn('echo', ['by number'], { stdio: [0, 1, process.stderr] });\n    c.on('close', () => console.log('after'));\n  });\n});\n"
+  },
+  "extra_pipes": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'read line <&3; echo \"got $line\" >&4; echo ok'],\n                   { stdio: ['ignore', 'pipe', 'inherit', 'pipe', 'overlapped'] });\nlet four = '', one = '';\nc.stdio[4].on('data', (d) => { four += d; });\nc.stdout.on('data', (d) => { one += d; });\nc.stdio[3].write('through three\\n');\nc.on('close', (code) => console.log(code, four.trim(), one.trim(), c.stdio.length));\n"
+  },
+  "an_open_file_as_a_descriptor": {
+    "main.js": "const cp = require('child_process');\nconst fs = require('fs');\nconst fd = fs.openSync('log', 'w');\nconst c = cp.spawn('sh', ['-c', 'echo to-the-file; echo also >&3'], { stdio: ['ignore', fd, 'inherit', fd] });\nc.on('close', () => console.log(JSON.stringify(fs.readFileSync('log', 'utf8')), c.stdout));\n"
+  },
+  "killed": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sleep', ['30']);\nc.on('exit', (code, signal) => console.log('exit', code, signal, c.exitCode, c.signalCode, c.killed, c.kill()));\nconsole.log(c.killed, typeof c.pid, c.kill(0), c.kill(), c.killed);\n"
+  },
+  "kill_signals": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sleep', ['30']);\ntry { c.kill('SIGNOPE'); } catch (e) { console.log(e.code, e.message); }\nc.on('exit', (code, signal) => console.log(code, signal));\nc.kill('SIGKILL');\n"
+  },
+  "exit_codes": {
+    "main.js": "const cp = require('child_process');\nfor (const n of [0, 1, 42]) {\n  cp.spawn('sh', ['-c', `exit ${n}`]).on('close', (code, signal) => {\n    if (n === 42) setTimeout(() => console.log(code, signal), 100);\n    else if (code !== n) console.log('wrong', n, code);\n  });\n}\n"
+  },
+  "missing_command": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('no-such-command-x', ['a', 'b']);\nconsole.log(c.pid, c.exitCode, typeof c.stdout);\nc.on('spawn', () => console.log('spawn'));\nc.on('exit', () => console.log('exit'));\nc.on('error', (e) => console.log(e.message, e.code, e.errno, e.syscall, e.path, e.spawnargs));\nc.on('close', (code) => console.log('close', code, c.exitCode, c.kill()));\n"
+  },
+  "thrown_errors": {
+    "main.js": "const cp = require('child_process');\nconst bad = [\n  () => cp.spawn(1), () => cp.spawn(''), () => cp.spawn('true', 5),\n  () => cp.spawn('true', [], 5), () => cp.spawn('true', { stdio: 'x' }),\n  () => cp.spawn('true', { stdio: ['x'] }),\n  () => cp.spawn('true', { stdio: ['ipc', 'ipc'] }), () => cp.spawn('true', { uid: 0 }),\n  () => cp.spawn('true', { cwd: 5 }), () => cp.spawn('true', { shell: 5 }),\n  () => cp.spawn('true', { timeout: -1 }), () => cp.spawn('true', { killSignal: 'x' }),\n  () => cp.spawn('true', { detached: 1 }), () => cp.spawn('true', { signal: {} }),\n];\nfor (const f of bad) {\n  try { f(); console.log('no error'); } catch (e) { console.log(e.name, e.code, e.message.split('\\n')[0]); }\n}\n"
+  },
+  "shell_and_argv0": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('echo $((6 * 7)) \"$0\"', { shell: true });\nconsole.log(c.spawnfile, c.spawnargs);\nc.stdout.on('data', (d) => console.log(String(d)));\nc.on('close', () => {\n  const d = cp.spawn('sh', ['-c', 'echo $0'], { argv0: 'other-name' });\n  console.log(d.spawnargs);\n  d.stdout.on('data', (x) => console.log(String(x)));\n});\n"
+  },
+  "cwd_and_env": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'pwd; echo \"$A-$HOME-$B\"'], { cwd: '/', env: { A: 1, B: undefined, PATH: process.env.PATH } });\nc.stdout.on('data', (d) => process.stdout.write(d));\n"
+  },
+  "timeout": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sleep', ['30'], { timeout: 50, killSignal: 'SIGKILL' });\nc.on('exit', (code, signal) => console.log(code, signal, c.killed));\n"
+  },
+  "abort": {
+    "main.js": "const cp = require('child_process');\nconst controller = new AbortController();\nconst c = cp.spawn('sleep', ['30'], { signal: controller.signal });\nc.on('error', (e) => console.log('error', e.name, e.code, e.message, e.cause.name));\nc.on('exit', (code, signal) => console.log('exit', code, signal));\nc.on('spawn', () => controller.abort());\nconst d = cp.spawn('sleep', ['30'], { signal: AbortSignal.abort('why') });\nconst seen = [];\nfor (const name of ['spawn', 'error', 'exit']) d.on(name, (x) => seen.push(name === 'error' ? x.cause : name));\nd.on('close', () => setTimeout(() => console.log(seen), 200));\n"
+  },
+  "event_order": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'echo x']);\nconst seen = [];\nc.on('spawn', () => seen.push('spawn'));\nc.stdout.on('data', () => seen.push('data'));\nc.stdout.on('end', () => seen.push('end'));\nc.on('exit', () => seen.push('exit'));\nc.on('close', () => console.log(seen[0], seen.indexOf('data') < seen.indexOf('end'), seen.includes('exit'), seen.length, c.stdin.destroyed));\n"
+  },
+  "close_waits_for_the_streams": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', '(sleep 0.3; echo late) & echo early']);\nconst seen = [];\nc.on('exit', () => seen.push('exit'));\nc.on('close', () => console.log(seen.indexOf('exit') < seen.indexOf('late'), seen.includes('early'), 'close'));\nc.stdout.on('data', (d) => seen.push(...String(d).trim().split('\\n')));\n"
+  },
+  "unread_output_is_drained": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'head -c 30000 /dev/zero; echo >&2 err']);\nc.on('close', (code) => console.log('close', code));\n"
+  },
+  "detached_and_unref": {
+    "main.js": "const cp = require('child_process');\nconst fs = require('fs');\nconst c = cp.spawn('sh', ['-c', 'sleep 2; echo late > late.txt'], { detached: true, stdio: 'ignore' });\nc.unref();\nprocess.on('exit', () => console.log('parent exits first', !fs.existsSync('late.txt')));\n"
+  },
+  "ref_again": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.spawn('sh', ['-c', 'sleep 0.1'], { stdio: 'ignore' });\nc.unref();\nc.ref();\nc.on('exit', () => console.log('seen'));\n"
+  },
+  "exec_has_streams": {
+    "main.js": "const cp = require('child_process');\nconst c = cp.exec('cat', (e, out) => console.log(JSON.stringify(out), e));\nc.stdout.on('data', (d) => console.log('data', d));\nc.stdin.end('in');\n"
+  },
+  "exec_timeout_and_max_buffer": {
+    "main.js": "const cp = require('child_process');\ncp.exec('sleep 30', { timeout: 50 }, (e) => console.log(e.killed, e.signal, e.code, e.cmd));\ncp.execFile('sh', ['-c', 'echo 0123456789; sleep 30'], { maxBuffer: 4 }, (e, out) => {\n  setTimeout(() => console.log(e.code, e.message, JSON.stringify(out)), 300);\n});\n"
+  }
+}

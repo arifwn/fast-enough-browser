@@ -1,0 +1,90 @@
+{
+  "timer_while_waiting": {
+    "code": "let ticked = false;\nconst t = setInterval(() => { if (!ticked) console.log('tick before data'); ticked = true; }, 10);\nprocess.stdin.on('data', (d) => console.log('data', String(d)));\nprocess.stdin.on('end', () => { clearInterval(t); console.log('end'); });\nprocess.stdin.on('close', () => console.log('close'));",
+    "feed": {
+      "chunks": [
+        "a",
+        "b",
+        "c"
+      ]
+    }
+  },
+  "set_encoding": {
+    "code": "process.stdin.setEncoding('utf8');\nlet text = '';\nprocess.stdin.on('data', (d) => { console.log(typeof d); text += d; });\nprocess.stdin.on('end', () => console.log(text));",
+    "feed": {
+      "chunks": [
+        "h\u00e9llo ",
+        "w\u00f6rld"
+      ]
+    }
+  },
+  "for_await": {
+    "code": "(async () => {\n  let n = 0;\n  for await (const chunk of process.stdin) console.log(++n, String(chunk));\n  console.log('done');\n})();",
+    "feed": {
+      "chunks": [
+        "one",
+        "two"
+      ]
+    }
+  },
+  "pause_and_resume": {
+    "code": "process.stdin.on('data', (d) => {\n  console.log(String(d));\n  process.stdin.pause();\n  setTimeout(() => process.stdin.resume(), 20);\n});\nprocess.stdin.on('end', () => console.log('end'));",
+    "feed": {
+      "chunks": [
+        "x",
+        "y"
+      ]
+    }
+  },
+  "paused_stdin_lets_the_program_end": {
+    "code": "process.stdin.on('data', (d) => {\n  console.log(String(d));\n  setTimeout(() => process.stdin.pause(), 5);\n});\nprocess.on('exit', () => console.log('exit'));",
+    "feed": {
+      "chunks": [
+        "x"
+      ],
+      "keepOpen": true
+    }
+  },
+  "destroy": {
+    "code": "process.stdin.on('data', (d) => { console.log(String(d)); process.stdin.destroy(); });\nprocess.stdin.on('close', () => console.log('close'));",
+    "feed": {
+      "chunks": [
+        "x"
+      ],
+      "keepOpen": true
+    }
+  },
+  "from_a_file": {
+    "code": "let text = '';\nprocess.stdin.on('data', (d) => { text += d; });\nprocess.stdin.on('end', () => console.log(text, process.stdin.fd, process.stdin.isTTY));",
+    "feed": {
+      "file": "from a file\n"
+    }
+  },
+  "from_dev_null": {
+    "code": "process.stdin.on('data', (d) => console.log('data'));\nprocess.stdin.on('end', () => console.log('end'));",
+    "feed": {
+      "devnull": true
+    }
+  },
+  "unread_pipe_left_open": {
+    "code": "console.log('done');",
+    "feed": {
+      "keepOpen": true
+    }
+  },
+  "made_but_unread_pipe": {
+    "code": "console.log(process.stdin.fd, process.stdin.isTTY, process.stdin.readableFlowing);",
+    "feed": {
+      "keepOpen": true
+    }
+  },
+  "pause_in_data_keeps_reading": {
+    "code": "process.stdin.on('data', (d) => { console.log(String(d)); process.stdin.pause(); });\nprocess.on('exit', () => console.log('exit', process.stdin.readableLength));",
+    "feed": {
+      "chunks": [
+        "x",
+        "yz"
+      ]
+    }
+  }
+}

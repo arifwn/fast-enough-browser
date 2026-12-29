@@ -1,0 +1,72 @@
+{
+  "ping_pong": {
+    "stdout": "{\"args\":[\"a\",\"b\"],\"connected\":true,\"has\":\"object\"}\n{\"pong\":1}\n{\"pong\":2}\n{\"pong\":3}\n{\"pong\":4}\nexit 0 false\n",
+    "stderr": "",
+    "status": 0
+  },
+  "a_thousand_messages_in_order": {
+    "stdout": "all\n",
+    "stderr": "",
+    "status": 0
+  },
+  "large_messages": {
+    "stdout": "false false\nsent\n800000 true\n",
+    "stderr": "",
+    "status": 0
+  },
+  "send_after_disconnect": {
+    "stdout": "false false\nfalse\nerror ERR_IPC_DISCONNECTED IPC channel is already disconnected\ndisconnect\nerror ERR_IPC_CHANNEL_CLOSED Channel closed\ncallback ERR_IPC_CHANNEL_CLOSED Channel closed\nchild disconnect false null\nexit 0\n",
+    "stderr": "",
+    "status": 0
+  },
+  "child_exits_on_disconnect": {
+    "stdout": "bye\nexit 3\n",
+    "stderr": "",
+    "status": 0
+  },
+  "child_without_listeners_ends": {
+    "stdout": "hello\nexit 0 false\nclose\n",
+    "stderr": "",
+    "status": 0
+  },
+  "channel_unref": {
+    "stdout": "function\nclose 0\n",
+    "stderr": "",
+    "status": 0
+  },
+  "removed_listener_lets_the_child_end": {
+    "stdout": "got one\nclose 0\n",
+    "stderr": "",
+    "status": 0
+  },
+  "not_forked": {
+    "stdout": "undefined undefined undefined undefined\n",
+    "stderr": "",
+    "status": 0
+  },
+  "silent": {
+    "stdout": "[\"out\\n\",\"err\\n\",0,true,4]\n",
+    "stderr": "",
+    "status": 0
+  },
+  "output_of_a_waiting_child_is_seen": {
+    "stdout": "saw waiting\n",
+    "stderr": "",
+    "status": 0
+  },
+  "env_and_cwd": {
+    "stdout": "[ true, 'b', true ]\n",
+    "stderr": "",
+    "status": 0
+  },
+  "a_grandchild": {
+    "stdout": "unset\n",
+    "stderr": "",
+    "status": 0
+  },
+  "errors": {
+    "stdout": "TypeError ERR_INVALID_ARG_TYPE The \"modulePath\" argument must be of type string or an instance of Buffer or URL. Received type number (5)\nTypeError ERR_INVALID_ARG_TYPE The \"args\" argument must be an instance of Array. Received type number (5)\nError ERR_CHILD_PROCESS_IPC_REQUIRED Forked processes must have an IPC channel, missing value 'ipc' in options.stdio\nTypeError ERR_MISSING_ARGS\nTypeError ERR_INVALID_ARG_TYPE\nTypeError ERR_INVALID_ARG_TYPE\nTypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent\n",
+    "stderr": "",
+    "status": 0
+  }
+}

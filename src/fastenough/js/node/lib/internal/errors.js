@@ -289,4 +289,15 @@ codes.ERR_INVALID_ARG_VALUE.RangeError = makeNodeErrorWithCode(
     `The ${name.includes('.') ? 'property' : 'argument'} '${name}' is invalid. ` +
     `Received ${shown}`);
 
+// js-node-pipes.
+E('ERR_INVALID_SYNC_FORK_INPUT',
+  'Asynchronous forks do not support Buffer, TypedArray, DataView or string input: %s',
+  TypeError);
+E('ERR_IPC_ONE_PIPE', 'Child process can have only one IPC pipe');
+E('ERR_IPC_CHANNEL_CLOSED', 'Channel closed');
+E('ERR_IPC_DISCONNECTED', 'IPC channel is already disconnected');
+E('ERR_CHILD_PROCESS_IPC_REQUIRED',
+  "Forked processes must have an IPC channel, missing value 'ipc' in %s");
+E('ERR_INVALID_HANDLE_TYPE', 'This handle type cannot be sent', TypeError);
+
 module.exports = { codes, E, describeReceived };
