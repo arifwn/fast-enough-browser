@@ -1,0 +1,40 @@
+true a false false false
+one { x: 1 } a
+two { x: 1 } a
+one { x: 2 } a
+true false false
+symbol true
+ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received type number (1)
+ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received type number (1)
+ERR_INVALID_ARG_TYPE The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object. Received type number (3)
+store in 5
+store out
+true [ 1, 2 ] true false
+false tracing:work:start 3
+start { id: 1, error: undefined }
+end { id: 1, result: 3, error: undefined }
+3
+start { id: 2, error: undefined }
+error { id: 2, error: 'bad' }
+end { id: 2, error: 'bad' }
+bad undefined
+ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (1)
+start { id: 3, error: undefined }
+end { id: 3, error: undefined }
+asyncStart { id: 3, result: 7, error: undefined }
+callback null 7
+start { id: 4, error: undefined }
+end { id: 4, error: undefined }
+asyncEnd { id: 3, result: 7, error: undefined }
+asyncStart { id: 4, result: 8, error: undefined }
+asyncEnd { id: 4, result: 8, error: undefined }
+promise 8
+start { id: 5, error: undefined }
+end { id: 5, error: undefined }
+error { id: 5, error: 'no' }
+asyncStart { id: 5, error: 'no' }
+asyncEnd { id: 5, error: 'no' }
+rejected no true false false
+still called
+published
+uncaught listener
