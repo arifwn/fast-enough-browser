@@ -1,0 +1,24 @@
+{
+  "immediateBeforeTimerInIo": [
+    "io",
+    "immediate",
+    "timeout"
+  ],
+  "nextTickAndMicrotaskInIo": [
+    "io",
+    "tick1",
+    "tick2",
+    "micro1",
+    "micro2",
+    "tickFromMicro",
+    "immediate",
+    "tickInImmediate",
+    "timeout"
+  ],
+  "nestedImmediateInIo": [
+    "io",
+    "imm1",
+    "tickInImm1",
+    "imm2"
+  ]
+}

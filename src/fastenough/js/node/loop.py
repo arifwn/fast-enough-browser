@@ -1,11 +1,13 @@
-"""Node's event loop, without an I/O phase yet: timers, then immediates, with
-the ``process.nextTick`` queue and the microtasks run after each callback; and
-what becomes of an uncaught exception or an unhandled rejection.
+"""Node's event loop: timers, poll (I/O and worker completions), then immediates,
+with the ``process.nextTick`` queue and the microtasks run after each callback;
+and what becomes of an uncaught exception or an unhandled rejection.
 
-The timer queue is kept here and the callbacks are called from here, so that
-no host function calls JS that calls back into it (the nesting rule of
-``runtime.py``). JS hands over its functions once (``lib/internal/process``,
-``lib/timers.js``).
+The timer, I/O and completion queues are kept here and the callbacks are called
+from here, so that no host function calls JS that calls back into it (the
+nesting rule of ``runtime.py``). JS hands over its functions once
+(``lib/internal/process``, ``lib/timers.js``). Worker threads never run JS and
+never touch the realm: they compute a Python result and post it to the
+completion queue, waking the loop through a non-blocking pipe.
 
 ``clock`` (milliseconds) and ``sleep`` (milliseconds) are attributes, so that
 a test can run timers on a clock of its own.
@@ -16,8 +18,13 @@ from __future__ import annotations
 import heapq
 import itertools
 import logging
+import os
 import re
+import selectors
+import threading
 import time
+import weakref
+from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +33,7 @@ import fastenough.js.api as js
 if TYPE_CHECKING:
     from fastenough.js.node.runtime import Runtime
 
-__all__ = ["EventLoop"]
+__all__ = ["EventLoop", "IoHandle", "JobHandle"]
 
 _log = logging.getLogger("fastenough.js")
 
@@ -37,6 +44,9 @@ _FRAME = re.compile(r"^ {4}at (?:.*\()?(.+?):(\d+):(\d+)\)?$", re.MULTILINE)
 #: What a hook of ``process`` that threw gives.
 _THREW = object()
 
+#: Sentinel registered in the selector for the wake-up pipe.
+_WAKEUP = object()
+
 
 class _Timer:
     __slots__ = ("due", "ref", "seq", "value")
@@ -46,6 +56,134 @@ class _Timer:
         self.due = due
         self.seq = seq
         self.ref = ref
+
+
+class IoHandle:
+    """An active file descriptor watched by :class:`EventLoop`."""
+
+    __slots__ = ("_callback", "_closed", "_events", "_fd", "_loop", "_ref")
+
+    def __init__(
+        self,
+        loop: EventLoop,
+        fd: int,
+        events: int,
+        callback: Callable[[int], Any],
+        ref: bool,
+    ) -> None:
+        self._loop = loop
+        self._fd = fd
+        self._events = events
+        self._callback = callback
+        self._ref = ref
+        self._closed = False
+
+    def ref(self) -> IoHandle:
+        if not self._closed:
+            self._ref = True
+        return self
+
+    def unref(self) -> IoHandle:
+        self._ref = False
+        return self
+
+    def has_ref(self) -> bool:
+        return self._ref
+
+    def update(self, events: int) -> None:
+        """Change the watched ``selectors`` event mask."""
+        if self._closed:
+            raise ValueError("I/O handle is closed")
+        self._loop._update_io(self, events)
+
+    def close(self) -> None:
+        """Stop watching this descriptor."""
+        if self._closed:
+            return
+        self._closed = True
+        self._loop._remove_io(self)
+
+
+class JobHandle:
+    """A pending background job tracked by :class:`EventLoop`."""
+
+    __slots__ = ("_callback", "_completed", "_loop", "_ref")
+
+    def __init__(
+        self,
+        loop: EventLoop,
+        callback: Callable[[Any, BaseException | None], Any],
+        ref: bool,
+    ) -> None:
+        self._loop = loop
+        self._callback = callback
+        self._ref = ref
+        self._completed = False
+
+    def ref(self) -> JobHandle:
+        if not self._completed:
+            self._ref = True
+        return self
+
+    def unref(self) -> JobHandle:
+        self._ref = False
+        return self
+
+    def has_ref(self) -> bool:
+        return self._ref
+
+    def complete(self, result: Any = None, error: BaseException | None = None) -> None:
+        """Post ``(result, error)`` to the loop's completion queue and wake it.
+        Safe to call from any thread; only the first call has effect.
+        """
+        self._loop._complete_job(self, result, error)
+
+
+class _PollIO:
+    """Selector and non-blocking wake-up pipe, closed on ``close()`` or GC."""
+
+    def __init__(self) -> None:
+        self.selector = selectors.DefaultSelector()
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        os.set_blocking(w_fd, False)
+        self.wake_r = r_fd
+        self.wake_w = w_fd
+        self.selector.register(r_fd, selectors.EVENT_READ, _WAKEUP)
+
+    def close(self, lock: threading.Lock) -> None:
+        with lock:
+            r_fd, w_fd = self.wake_r, self.wake_w
+            self.wake_r = -1
+            self.wake_w = -1
+        if r_fd >= 0:
+            try:
+                self.selector.unregister(r_fd)
+            except (KeyError, ValueError, OSError):
+                pass
+            try:
+                os.close(r_fd)
+            except OSError:
+                pass
+        if w_fd >= 0:
+            try:
+                os.close(w_fd)
+            except OSError:
+                pass
+        try:
+            self.selector.close()
+        except OSError:
+            pass
+
+
+def _drain_pipe(fd: int) -> None:
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except (BlockingIOError, OSError):
+            break
+        if not chunk:
+            break
 
 
 class EventLoop:
@@ -64,6 +202,12 @@ class EventLoop:
         self._timers: dict[Any, _Timer] = {}
         self._heap: list[tuple[float, int, _Timer]] = []
         self._immediates: dict[Any, bool] = {}
+        self._io: dict[int, IoHandle] = {}
+        self._jobs: set[JobHandle] = set()
+        self._completions: deque[tuple[JobHandle, Any, BaseException | None]] = deque()
+        self._lock = threading.Lock()
+        self._poll: _PollIO | None = None
+        self._poll_finalizer: weakref.finalize | None = None
         self._sequence = itertools.count()
         self._exit_code = 0
         #: Asked when nothing is left to do, before ``exit``; a status that is
@@ -83,6 +227,108 @@ class EventLoop:
             return bool(self.runtime.realm.call(self._is_error_value, None, value))
         except js.ThrownError:  # a proxy, or a getter of the value, threw
             return False
+
+    # Poll I/O and completion queue --------------------------------------
+
+    def _ensure_poll(self) -> _PollIO:
+        if self._poll is None:
+            poll = _PollIO()
+            self._poll = poll
+            self._poll_finalizer = weakref.finalize(self, poll.close, self._lock)
+        return self._poll
+
+    def add_io(
+        self,
+        fileobj: int | Any,
+        events: int,
+        callback: Callable[[int], Any],
+        *,
+        ref: bool = True,
+    ) -> IoHandle:
+        """Watch ``fileobj`` for ``events`` (``selectors.EVENT_*``) on the
+        poll phase. ``callback(ready_events)`` runs on the loop thread.
+        """
+        fd = fileobj if isinstance(fileobj, int) else fileobj.fileno()
+        if fd in self._io:
+            raise ValueError(f"File descriptor {fd} is already registered")
+        handle = IoHandle(self, fd, events, callback, ref)
+        poll = self._ensure_poll()
+        if events:
+            poll.selector.register(fd, events, handle)
+        self._io[fd] = handle
+        return handle
+
+    def _update_io(self, handle: IoHandle, events: int) -> None:
+        poll = self._ensure_poll()
+        old = handle._events
+        handle._events = events
+        if old and events:
+            poll.selector.modify(handle._fd, events, handle)
+        elif old and not events:
+            try:
+                poll.selector.unregister(handle._fd)
+            except (KeyError, ValueError, OSError):
+                pass
+        elif not old and events:
+            poll.selector.register(handle._fd, events, handle)
+
+    def _remove_io(self, handle: IoHandle) -> None:
+        self._io.pop(handle._fd, None)
+        if self._poll is not None and handle._events:
+            try:
+                self._poll.selector.unregister(handle._fd)
+            except (KeyError, ValueError, OSError):
+                pass
+
+    def start_job(
+        self,
+        callback: Callable[[Any, BaseException | None], Any],
+        *,
+        ref: bool = True,
+    ) -> JobHandle:
+        """Register a background job whose completion runs ``callback`` on
+        the loop thread.
+        """
+        self._ensure_poll()
+        job = JobHandle(self, callback, ref)
+        self._jobs.add(job)
+        return job
+
+    def _complete_job(
+        self, job: JobHandle, result: Any, error: BaseException | None
+    ) -> None:
+        with self._lock:
+            if job._completed:
+                return
+            job._completed = True
+            self._completions.append((job, result, error))
+            poll = self._poll
+            if poll is not None and poll.wake_w >= 0:
+                try:
+                    os.write(poll.wake_w, b"\x00")
+                except (BlockingIOError, OSError):
+                    pass
+
+    def _has_completions(self) -> bool:
+        with self._lock:
+            return bool(self._completions)
+
+    def _pop_completions(self) -> list[tuple[JobHandle, Any, BaseException | None]]:
+        with self._lock:
+            if not self._completions:
+                return []
+            items = list(self._completions)
+            self._completions.clear()
+            return items
+
+    def close(self) -> None:
+        """Close any registered I/O handles, the selector and wake-up pipe."""
+        for handle in list(self._io.values()):
+            handle.close()
+        if self._poll_finalizer is not None:
+            self._poll_finalizer()
+            self._poll_finalizer = None
+        self._poll = None
 
     # Timers and immediates ----------------------------------------------
 
@@ -109,8 +355,11 @@ class EventLoop:
         self._immediates.pop(value, None)
 
     def _alive(self) -> bool:
-        return any(self._immediates.values()) or any(
-            timer.ref for timer in self._timers.values()
+        return (
+            any(self._immediates.values())
+            or any(timer.ref for timer in self._timers.values())
+            or any(source._ref for source in self._io.values())
+            or any(job._ref for job in self._jobs)
         )
 
     def _first_timer(self) -> _Timer | None:
@@ -132,7 +381,11 @@ class EventLoop:
         while True:
             while self._alive():
                 self._run_timers()
+                if not self._alive():
+                    break
                 self._wait()
+                if not self._alive():
+                    break
                 self._run_immediates()
             if self.process is None:
                 return self._end() or 0
@@ -166,20 +419,68 @@ class EventLoop:
                 self._call(self.run_timer, timer.value)
 
     def _wait(self) -> None:
-        """Node's poll phase, with nothing to poll: sleep to the next timer."""
-        if self._immediates or not self._alive():
+        """Node's poll phase: block in ``select`` for I/O and worker completions."""
+        has_completions = self._has_completions()
+        if not self._alive() and not has_completions:
             return
-        first = self._first_timer()
-        if first is not None:
-            delay = first.due - self.clock()
-            if delay > 0:
-                self.sleep(delay)
+        if not self._io and not self._jobs and not has_completions:
+            if self._immediates:
+                return
+            first = self._first_timer()
+            if first is not None:
+                delay = first.due - self.clock()
+                if delay > 0:
+                    self.sleep(delay)
+            return
+
+        poll = self._ensure_poll()
+        if self._immediates or has_completions or not self._alive():
+            timeout: float | None = 0.0
+        else:
+            first = self._first_timer()
+            if first is None:
+                timeout = None
+            else:
+                delay = first.due - self.clock()
+                timeout = max(0.0, delay / 1000.0)
+
+        ready = poll.selector.select(timeout)
+        wakeup = False
+        io_ready: list[tuple[IoHandle, int]] = []
+        for key, mask in ready:
+            if key.data is _WAKEUP:
+                wakeup = True
+            else:
+                io_ready.append((key.data, mask))
+
+        if wakeup:
+            _drain_pipe(poll.wake_r)
+
+        completions = self._pop_completions()
+
+        for handle, mask in io_ready:
+            if handle._closed:
+                continue
+            active = mask & handle._events
+            if active:
+                self._invoke(handle._callback, active)
+
+        for job, result, error in completions:
+            self._jobs.discard(job)
+            self._invoke(job._callback, result, error)
 
     def _run_immediates(self) -> None:
         # Those that the callbacks add run in the next turn.
         for value in list(self._immediates):
             if self._immediates.pop(value, None) is not None:
                 self._call(self.run_immediate, value)
+
+    def _invoke(self, fn: Callable[..., Any], *args: Any) -> None:
+        try:
+            fn(*args)
+        except js.ThrownError as error:
+            self.uncaught(error.value, error.frames)
+        self.drain()
 
     def _call(self, function: Any, *args: Any) -> None:
         try:
