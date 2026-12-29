@@ -5,15 +5,19 @@
 const { Buffer } = require('buffer');
 const binding = internalBinding('http_parser');
 
-const { Error } = globalThis;
+const { Error, Math } = globalThis;
 
 // Header lines kept in `headers`, as Node (1000 headers).
 const MAX_HEADER_PAIRS = 2000;
 
 // A parser of one side of one connection. `run(chunk)` gives the events of
 // bindings/http_parser.py; `null` is the end of the connection.
-function createParser(response, maxHeaderSize) {
-  const native = binding.create(response, maxHeaderSize || 0);
+// `maxHeaders` is the server's `maxHeadersCount`: a request with more is
+// refused (0 is no limit, null the default of 1000).
+function createParser(response, maxHeaderSize, maxHeaders = null) {
+  const limit = response ? 0 : maxHeaders ?? MAX_HEADER_PAIRS / 2;
+  const native = binding.create(response, maxHeaderSize || 0,
+                                Math.max(0, limit | 0));
   return {
     incoming: null,
     maxHeaderPairs: MAX_HEADER_PAIRS,
@@ -47,7 +51,11 @@ function createIncoming(Class, parser, socket, event, joinDuplicateHeaders) {
   incoming.upgrade = upgrade;
   let count = raw.length;
   const limit = parser.maxHeaderPairs;
-  if (limit > 0 && limit < count) count = limit;
+  if (limit > 0 && limit < count) {
+    count = limit;
+    // Node keeps the whole of a short list in `rawHeaders`.
+    if (raw.length > 64) raw.length = limit;
+  }
   incoming._addHeaderLines(raw, count);
   if (method !== undefined) {
     incoming.method = method;

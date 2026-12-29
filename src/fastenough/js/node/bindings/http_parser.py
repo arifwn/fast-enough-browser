@@ -82,8 +82,15 @@ class _Error(Exception):
 class Parser:
     """One side of one connection: requests when ``response`` is false."""
 
-    def __init__(self, response: bool, max_header_size: int = 16 * 1024) -> None:
+    def __init__(
+        self,
+        response: bool,
+        max_header_size: int = 16 * 1024,
+        max_headers: int = 0,
+    ) -> None:
         self.response = response
+        #: Headers a message may have; 0 is no limit.
+        self.max_headers = max_headers
         self.max_header_size = max_header_size or 16 * 1024
         #: ``"HEAD"`` or ``"CONNECT"`` when the response answers such a request.
         self.request_method = ""
@@ -133,6 +140,9 @@ class Parser:
                     if not self._remaining:
                         if state == _LENGTH:
                             self._complete(events)
+                            if self._state == _UPGRADED:
+                                events.append(("upgrade", position))
+                                break
                         else:
                             self._state = _CHUNK_END
                     continue
@@ -540,6 +550,8 @@ class Parser:
                 raise _Error("INVALID_HEADER_TOKEN", "Invalid header field char", 1)
             raise _Error("INVALID_HEADER_TOKEN", "Invalid header token", colon)
         name = line[:colon].decode("latin-1")
+        if self.max_headers and len(self._raw) >= 2 * self.max_headers:
+            self._overflow(colon + 1)
         self._count(colon, colon)
         start = colon + 1
         size = len(line)
@@ -840,8 +852,8 @@ def create(runtime: Runtime) -> js.Object:
             result.append(realm.call(pack, None, *items))
         return realm.call(pack, None, *result)
 
-    def new(response: Any, max_header_size: Any) -> Any:
-        parser = Parser(bool(response), int(max_header_size))
+    def new(response: Any, max_header_size: Any, max_headers: Any) -> Any:
+        parser = Parser(bool(response), int(max_header_size), int(max_headers))
 
         def execute(data: Any) -> Any:
             return to_js(parser.execute(bytes(realm.buffer_view(data))))
@@ -865,6 +877,6 @@ def create(runtime: Runtime) -> js.Object:
         return realm.call(make, None, *functions)
 
     binding: Any = realm.evaluate_script("({})")
-    binding.set("create", realm.host_function(new, "create", 2))
+    binding.set("create", realm.host_function(new, "create", 3))
     binding.set("methods", realm.call(pack, None, *METHODS))
     return binding

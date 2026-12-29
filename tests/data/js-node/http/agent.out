@@ -1,0 +1,34 @@
+1.1 reused=false
+0/1/0/1 true
+1.2 reused=true 1.3 reused=true
+0/0/0/0
+2.1 reused=false 2.2 reused=true
+true 5000 256 lifo
+3.1 reused=false 4.1 reused=false
+5.1 reused=false
+1/0/2/1
+6.1 reused=false, 6.2 reused=false, 6.3 reused=false
+1/0/2/1
+7.1 reused=false, 7.2 reused=false, 7.3 reused=false
+0/0/0/0
+2/0/2/2
+4
+fifo 0/2/0/2
+false
+lifo 0/2/0/2
+true
+14.1 reused=false
+1/0/0/1
+15.1 reused=false
+16.1 reused=false
+0/0/0/0 17.1 reused=false
+ECONNRESET socket hang up reused=true
+first reused=false
+TypeError ERR_INVALID_ARG_VALUE The argument 'scheduling' must be one of: 'fifo', 'lifo'. Received 'x'
+RangeError ERR_OUT_OF_RANGE The value of "maxTotalSockets" is out of range. It must be >= 1. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "maxTotalSockets" argument must be of type number. Received type string ('a')
+createConnection null true
+19.1 reused=false
+own connection
+200
+200
