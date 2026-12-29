@@ -1,0 +1,2057 @@
+{
+ "bytes deflate {}": "789ccb48cdc9c90700062c0215",
+ "bytes deflate {\"level\":0}": "7801010500faff68656c6c6f062c0215",
+ "bytes deflate {\"level\":1}": "7801cb48cdc9c90700062c0215",
+ "bytes deflate {\"level\":3}": "785ecb48cdc9c90700062c0215",
+ "bytes deflate {\"level\":6}": "789ccb48cdc9c90700062c0215",
+ "bytes deflate {\"level\":9}": "78dacb48cdc9c90700062c0215",
+ "bytes deflate {\"strategy\":2}": "7801cb48cdc9c90700062c0215",
+ "bytes deflate {\"windowBits\":9}": "1895cb48cdc9c90700062c0215",
+ "bytes deflate {\"memLevel\":1}": "789ccb48cdc9c90700062c0215",
+ "bytes gzip {}": "1f8b0800000000000003cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"level\":0}": "1f8b0800000000000403010500faff68656c6c6f86a6103605000000",
+ "bytes gzip {\"level\":1}": "1f8b0800000000000403cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"level\":3}": "1f8b0800000000000003cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"level\":6}": "1f8b0800000000000003cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"level\":9}": "1f8b0800000000000203cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"strategy\":2}": "1f8b0800000000000403cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"windowBits\":9}": "1f8b0800000000000003cb48cdc9c9070086a6103605000000",
+ "bytes gzip {\"memLevel\":1}": "1f8b0800000000000003cb48cdc9c9070086a6103605000000",
+ "bytes raw {}": "cb48cdc9c90700",
+ "bytes raw {\"level\":0}": "010500faff68656c6c6f",
+ "bytes raw {\"level\":1}": "cb48cdc9c90700",
+ "bytes raw {\"level\":3}": "cb48cdc9c90700",
+ "bytes raw {\"level\":6}": "cb48cdc9c90700",
+ "bytes raw {\"level\":9}": "cb48cdc9c90700",
+ "bytes raw {\"strategy\":2}": "cb48cdc9c90700",
+ "bytes raw {\"windowBits\":9}": "cb48cdc9c90700",
+ "bytes raw {\"memLevel\":1}": "cb48cdc9c90700",
+ "window 8": "18954b040000620062",
+ "dictionary bytes": "78bb1a0b045dcb403015c06c003b200691",
+ "gunzipSync members": "hellohello",
+ "gunzipSync members reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync members": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync members reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync members": "hellohello",
+ "unzipSync members reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync members": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync members reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync abc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync abc reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync abc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync abc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync abc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync abc reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync abc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync abc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync zero": "hello",
+ "gunzipSync zero reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync zero": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync zero reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync zero": "hello",
+ "unzipSync zero reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync zero": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync zero reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync zeros": "hello",
+ "gunzipSync zeros reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync zeros": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync zeros reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync zeros": "hello",
+ "unzipSync zeros reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync zeros": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync zeros reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync magic1": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync magic1 reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync magic1": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync magic1 reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync magic1": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync magic1 reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync magic1": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync magic1 reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync magic0": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync magic0 reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync magic0": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync magic0 reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync magic0": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "unknown compression method"
+  ]
+ },
+ "unzipSync magic0 reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync magic0": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync magic0 reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync magic2": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync magic2 reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync magic2": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync magic2 reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync magic2": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync magic2 reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync magic2": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync magic2 reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync part": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync part reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync part": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync part reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync part": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync part reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync part": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync part reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync gzero": "hello",
+ "gunzipSync gzero reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync gzero": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync gzero reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync gzero": "hello",
+ "unzipSync gzero reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync gzero": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync gzero reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync gabcg": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync gabcg reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync gabcg": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync gabcg reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync gabcg": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync gabcg reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync gabcg": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync gabcg reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync dabc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync dabc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync dabc": "hello",
+ "inflateSync dabc reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "unzipSync dabc": "hello",
+ "unzipSync dabc reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync dabc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "inflateRawSync dabc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "gunzipSync dd": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync dd reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync dd": "hello",
+ "inflateSync dd reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "unzipSync dd": "hello",
+ "unzipSync dd reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync dd": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "inflateRawSync dd reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "gunzipSync dg": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync dg reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync dg": "hello",
+ "inflateSync dg reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "unzipSync dg": "hello",
+ "unzipSync dg reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync dg": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "inflateRawSync dg reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "gunzipSync gd": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync gd reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateSync gd": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync gd reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync gd": "hellohello",
+ "unzipSync gd reject": {
+  "threw": [
+   "TypeError",
+   "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+   null,
+   "Trailing junk found after the end of the compressed stream"
+  ]
+ },
+ "inflateRawSync gd": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync gd reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync one": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync one reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateSync one": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateSync one reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync one": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync one reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateRawSync one": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateRawSync one reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync empty": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync empty reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateSync empty": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateSync empty reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync empty": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync empty reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateRawSync empty": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateRawSync empty reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync garbage": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync garbage reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync garbage": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync garbage reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync garbage": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync garbage reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateRawSync garbage": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync garbage reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync cutGzip": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "gunzipSync cutGzip reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateSync cutGzip": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync cutGzip reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync cutGzip": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync cutGzip reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateRawSync cutGzip": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync cutGzip reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync cutZlib": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync cutZlib reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync cutZlib": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateSync cutZlib reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync cutZlib": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "unzipSync cutZlib reject": {
+  "threw": [
+   "Error",
+   "Z_BUF_ERROR",
+   -5,
+   "unexpected end of file"
+  ]
+ },
+ "inflateRawSync cutZlib": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "inflateRawSync cutZlib reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "gunzipSync badCrc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "gunzipSync badCrc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "inflateSync badCrc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync badCrc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync badCrc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "unzipSync badCrc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "inflateRawSync badCrc": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync badCrc reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync badLength": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect length check"
+  ]
+ },
+ "gunzipSync badLength reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect length check"
+  ]
+ },
+ "inflateSync badLength": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync badLength reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "unzipSync badLength": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect length check"
+  ]
+ },
+ "unzipSync badLength reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect length check"
+  ]
+ },
+ "inflateRawSync badLength": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "inflateRawSync badLength reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid block type"
+  ]
+ },
+ "gunzipSync badAdler": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "gunzipSync badAdler reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "inflateSync badAdler": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "inflateSync badAdler reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "unzipSync badAdler": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "unzipSync badAdler reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect data check"
+  ]
+ },
+ "inflateRawSync badAdler": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "inflateRawSync badAdler reject": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid stored block lengths"
+  ]
+ },
+ "sync flush end": "he",
+ "no dictionary": {
+  "threw": [
+   "Error",
+   "Z_NEED_DICT",
+   2,
+   "Missing dictionary"
+  ]
+ },
+ "bad dictionary": {
+  "threw": [
+   "Error",
+   "Z_NEED_DICT",
+   2,
+   "Bad dictionary"
+  ]
+ },
+ "dictionary": "hello hello",
+ "unused dictionary": "hello",
+ "raw dictionary": "hello hello",
+ "raw without dictionary": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid distance too far back"
+  ]
+ },
+ "maxOutputLength 1": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 1 bytes"
+  ]
+ },
+ "maxOutputLength deflate 1": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 1 bytes"
+  ]
+ },
+ "maxOutputLength 4": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 4 bytes"
+  ]
+ },
+ "maxOutputLength deflate 4": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 4 bytes"
+  ]
+ },
+ "maxOutputLength 5": "hello",
+ "maxOutputLength deflate 5": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 5 bytes"
+  ]
+ },
+ "maxOutputLength 6": "hello",
+ "maxOutputLength deflate 6": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 6 bytes"
+  ]
+ },
+ "bomb": {
+  "threw": [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 1000 bytes"
+  ]
+ },
+ "options 0": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received 10"
+  ]
+ },
+ "options inflate 0": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received 10"
+  ]
+ },
+ "options 1": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received -2"
+  ]
+ },
+ "options inflate 1": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.level\" is out of range. It must be >= -1 and <= 9. Received -2"
+  ]
+ },
+ "options 2": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.level\" property must be of type number. Received type string ('1')"
+  ]
+ },
+ "options inflate 2": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.level\" property must be of type number. Received type string ('1')"
+  ]
+ },
+ "options 3": "a",
+ "options inflate 3": "hello",
+ "options 4": "a",
+ "options inflate 4": "hello",
+ "options 5": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.level\" property must be of type number. Received null"
+  ]
+ },
+ "options inflate 5": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.level\" property must be of type number. Received null"
+  ]
+ },
+ "options 6": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.memLevel\" is out of range. It must be >= 1 and <= 9. Received 0"
+  ]
+ },
+ "options inflate 6": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.memLevel\" is out of range. It must be >= 1 and <= 9. Received 0"
+  ]
+ },
+ "options 7": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.memLevel\" is out of range. It must be >= 1 and <= 9. Received 10"
+  ]
+ },
+ "options inflate 7": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.memLevel\" is out of range. It must be >= 1 and <= 9. Received 10"
+  ]
+ },
+ "options 8": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.strategy\" is out of range. It must be >= 0 and <= 4. Received 5"
+  ]
+ },
+ "options inflate 8": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.strategy\" is out of range. It must be >= 0 and <= 4. Received 5"
+  ]
+ },
+ "options 9": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.windowBits\" is out of range. It must be >= 8 and <= 15. Received 7"
+  ]
+ },
+ "options inflate 9": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.windowBits\" is out of range. It must be >= 8 and <= 15. Received 7"
+  ]
+ },
+ "options 10": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.windowBits\" is out of range. It must be >= 8 and <= 15. Received 16"
+  ]
+ },
+ "options inflate 10": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.windowBits\" is out of range. It must be >= 8 and <= 15. Received 16"
+  ]
+ },
+ "options 11": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid window size"
+  ]
+ },
+ "options inflate 11": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "invalid window size"
+  ]
+ },
+ "options 12": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.windowBits\" is out of range. It must be >= 8 and <= 15. Received 0"
+  ]
+ },
+ "options inflate 12": "hello",
+ "options 13": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.chunkSize\" is out of range. It must be >= 64. Received 10"
+  ]
+ },
+ "options inflate 13": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.chunkSize\" is out of range. It must be >= 64. Received 10"
+  ]
+ },
+ "options 14": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.chunkSize\" is out of range. It must be a finite number. Received Infinity"
+  ]
+ },
+ "options inflate 14": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.chunkSize\" is out of range. It must be a finite number. Received Infinity"
+  ]
+ },
+ "options 15": "a",
+ "options inflate 15": "hello",
+ "options 16": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.flush\" is out of range. It must be >= 0 and <= 5. Received 7"
+  ]
+ },
+ "options inflate 16": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.flush\" is out of range. It must be >= 0 and <= 5. Received 7"
+  ]
+ },
+ "options 17": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.finishFlush\" is out of range. It must be >= 0 and <= 5. Received -1"
+  ]
+ },
+ "options inflate 17": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.finishFlush\" is out of range. It must be >= 0 and <= 5. Received -1"
+  ]
+ },
+ "options 18": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.dictionary\" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('x')"
+  ]
+ },
+ "options inflate 18": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.dictionary\" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('x')"
+  ]
+ },
+ "options 19": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.maxOutputLength\" is out of range. It must be >= 1 and <= 9007199254740991. Received 0"
+  ]
+ },
+ "options inflate 19": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.maxOutputLength\" is out of range. It must be >= 1 and <= 9007199254740991. Received 0"
+  ]
+ },
+ "options 20": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.rejectGarbageAfterEnd\" property must be of type boolean. Received type number (1)"
+  ]
+ },
+ "options inflate 20": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"options.rejectGarbageAfterEnd\" property must be of type boolean. Received type number (1)"
+  ]
+ },
+ "gzip window 8": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"options.windowBits\" is out of range. It must be >= 9 and <= 15. Received 8"
+  ]
+ },
+ "input 5": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (5)"
+  ]
+ },
+ "input undefined": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined"
+  ]
+ },
+ "input null": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null"
+  ]
+ },
+ "input [object Object]": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object"
+  ]
+ },
+ "input kinds": [
+  "\u0001\u0000\u0002\u0000",
+  "\u0000\u0000\u0000",
+  "\u0000\u0000\u0000",
+  "Ã©"
+ ],
+ "callback missing": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"callback\" argument must be of type function. Received undefined"
+  ]
+ },
+ "callback wrong": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"callback\" argument must be of type function. Received type number (5)"
+  ]
+ },
+ "info": [
+  [
+   "buffer",
+   "engine"
+  ],
+  "Deflate",
+  1
+ ],
+ "crc32": [
+  907060870,
+  4277152246,
+  907060870,
+  0,
+  387955839
+ ],
+ "crc32 5 undefined": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)"
+  ]
+ },
+ "crc32 a -1": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"value\" is out of range. It must be >= 0 && <= 4294967295. Received -1"
+  ]
+ },
+ "crc32 a 1.5": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"value\" is out of range. It must be an integer. Received 1.5"
+  ]
+ },
+ "crc32 a 1": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"value\" argument must be of type number. Received type string ('1')"
+  ]
+ },
+ "crc32 [object ArrayBuffer] undefined": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer"
+  ]
+ },
+ "exports": [
+  0,
+  2,
+  1,
+  true,
+  false,
+  true,
+  {
+   "0": "Z_OK",
+   "1": "Z_STREAM_END",
+   "2": "Z_NEED_DICT",
+   "Z_OK": 0,
+   "Z_STREAM_END": 1,
+   "Z_NEED_DICT": 2,
+   "Z_ERRNO": -1,
+   "Z_STREAM_ERROR": -2,
+   "Z_DATA_ERROR": -3,
+   "Z_MEM_ERROR": -4,
+   "Z_BUF_ERROR": -5,
+   "Z_VERSION_ERROR": -6,
+   "-1": "Z_ERRNO",
+   "-2": "Z_STREAM_ERROR",
+   "-3": "Z_DATA_ERROR",
+   "-4": "Z_MEM_ERROR",
+   "-5": "Z_BUF_ERROR",
+   "-6": "Z_VERSION_ERROR"
+  },
+  {
+   "Z_NO_FLUSH": 0,
+   "Z_PARTIAL_FLUSH": 1,
+   "Z_SYNC_FLUSH": 2,
+   "Z_FULL_FLUSH": 3,
+   "Z_FINISH": 4,
+   "Z_BLOCK": 5,
+   "Z_OK": 0,
+   "Z_STREAM_END": 1,
+   "Z_NEED_DICT": 2,
+   "Z_ERRNO": -1,
+   "Z_STREAM_ERROR": -2,
+   "Z_DATA_ERROR": -3,
+   "Z_MEM_ERROR": -4,
+   "Z_BUF_ERROR": -5,
+   "Z_VERSION_ERROR": -6,
+   "Z_NO_COMPRESSION": 0,
+   "Z_BEST_SPEED": 1,
+   "Z_BEST_COMPRESSION": 9,
+   "Z_DEFAULT_COMPRESSION": -1,
+   "Z_FILTERED": 1,
+   "Z_HUFFMAN_ONLY": 2,
+   "Z_RLE": 3,
+   "Z_FIXED": 4,
+   "Z_DEFAULT_STRATEGY": 0,
+   "ZLIB_VERNUM": 5120,
+   "DEFLATE": 1,
+   "INFLATE": 2,
+   "GZIP": 3,
+   "GUNZIP": 4,
+   "DEFLATERAW": 5,
+   "INFLATERAW": 6,
+   "UNZIP": 7,
+   "BROTLI_DECODE": 8,
+   "BROTLI_ENCODE": 9,
+   "ZSTD_DECOMPRESS": 11,
+   "ZSTD_COMPRESS": 10,
+   "Z_MIN_WINDOWBITS": 8,
+   "Z_MAX_WINDOWBITS": 15,
+   "Z_DEFAULT_WINDOWBITS": 15,
+   "Z_MIN_CHUNK": 64,
+   "Z_MAX_CHUNK": null,
+   "Z_DEFAULT_CHUNK": 16384,
+   "Z_MIN_MEMLEVEL": 1,
+   "Z_MAX_MEMLEVEL": 9,
+   "Z_DEFAULT_MEMLEVEL": 8,
+   "Z_MIN_LEVEL": -1,
+   "Z_MAX_LEVEL": 9,
+   "Z_DEFAULT_LEVEL": -1,
+   "BROTLI_OPERATION_PROCESS": 0,
+   "BROTLI_OPERATION_FLUSH": 1,
+   "BROTLI_OPERATION_FINISH": 2,
+   "BROTLI_OPERATION_EMIT_METADATA": 3,
+   "BROTLI_PARAM_MODE": 0,
+   "BROTLI_MODE_GENERIC": 0,
+   "BROTLI_MODE_TEXT": 1,
+   "BROTLI_MODE_FONT": 2,
+   "BROTLI_DEFAULT_MODE": 0,
+   "BROTLI_PARAM_QUALITY": 1,
+   "BROTLI_MIN_QUALITY": 0,
+   "BROTLI_MAX_QUALITY": 11,
+   "BROTLI_DEFAULT_QUALITY": 11,
+   "BROTLI_PARAM_LGWIN": 2,
+   "BROTLI_MIN_WINDOW_BITS": 10,
+   "BROTLI_MAX_WINDOW_BITS": 24,
+   "BROTLI_LARGE_MAX_WINDOW_BITS": 30,
+   "BROTLI_DEFAULT_WINDOW": 22,
+   "BROTLI_PARAM_LGBLOCK": 3,
+   "BROTLI_MIN_INPUT_BLOCK_BITS": 16,
+   "BROTLI_MAX_INPUT_BLOCK_BITS": 24,
+   "BROTLI_PARAM_DISABLE_LITERAL_CONTEXT_MODELING": 4,
+   "BROTLI_PARAM_SIZE_HINT": 5,
+   "BROTLI_PARAM_LARGE_WINDOW": 6,
+   "BROTLI_PARAM_NPOSTFIX": 7,
+   "BROTLI_PARAM_NDIRECT": 8,
+   "BROTLI_DECODER_RESULT_ERROR": 0,
+   "BROTLI_DECODER_RESULT_SUCCESS": 1,
+   "BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT": 2,
+   "BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT": 3,
+   "BROTLI_DECODER_PARAM_DISABLE_RING_BUFFER_REALLOCATION": 0,
+   "BROTLI_DECODER_PARAM_LARGE_WINDOW": 1,
+   "BROTLI_DECODER_NO_ERROR": 0,
+   "BROTLI_DECODER_SUCCESS": 1,
+   "BROTLI_DECODER_NEEDS_MORE_INPUT": 2,
+   "BROTLI_DECODER_NEEDS_MORE_OUTPUT": 3,
+   "BROTLI_DECODER_ERROR_FORMAT_EXUBERANT_NIBBLE": -1,
+   "BROTLI_DECODER_ERROR_FORMAT_RESERVED": -2,
+   "BROTLI_DECODER_ERROR_FORMAT_EXUBERANT_META_NIBBLE": -3,
+   "BROTLI_DECODER_ERROR_FORMAT_SIMPLE_HUFFMAN_ALPHABET": -4,
+   "BROTLI_DECODER_ERROR_FORMAT_SIMPLE_HUFFMAN_SAME": -5,
+   "BROTLI_DECODER_ERROR_FORMAT_CL_SPACE": -6,
+   "BROTLI_DECODER_ERROR_FORMAT_HUFFMAN_SPACE": -7,
+   "BROTLI_DECODER_ERROR_FORMAT_CONTEXT_MAP_REPEAT": -8,
+   "BROTLI_DECODER_ERROR_FORMAT_BLOCK_LENGTH_1": -9,
+   "BROTLI_DECODER_ERROR_FORMAT_BLOCK_LENGTH_2": -10,
+   "BROTLI_DECODER_ERROR_FORMAT_TRANSFORM": -11,
+   "BROTLI_DECODER_ERROR_FORMAT_DICTIONARY": -12,
+   "BROTLI_DECODER_ERROR_FORMAT_WINDOW_BITS": -13,
+   "BROTLI_DECODER_ERROR_FORMAT_PADDING_1": -14,
+   "BROTLI_DECODER_ERROR_FORMAT_PADDING_2": -15,
+   "BROTLI_DECODER_ERROR_FORMAT_DISTANCE": -16,
+   "BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH": -17,
+   "BROTLI_DECODER_ERROR_COMPOUND_DICTIONARY": -18,
+   "BROTLI_DECODER_ERROR_DICTIONARY_NOT_SET": -19,
+   "BROTLI_DECODER_ERROR_INVALID_ARGUMENTS": -20,
+   "BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MODES": -21,
+   "BROTLI_DECODER_ERROR_ALLOC_TREE_GROUPS": -22,
+   "BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MAP": -25,
+   "BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_1": -26,
+   "BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_2": -27,
+   "BROTLI_DECODER_ERROR_ALLOC_BLOCK_TYPE_TREES": -30,
+   "BROTLI_DECODER_ERROR_UNREACHABLE": -31,
+   "ZSTD_e_continue": 0,
+   "ZSTD_e_flush": 1,
+   "ZSTD_e_end": 2,
+   "ZSTD_fast": 1,
+   "ZSTD_dfast": 2,
+   "ZSTD_greedy": 3,
+   "ZSTD_lazy": 4,
+   "ZSTD_lazy2": 5,
+   "ZSTD_btlazy2": 6,
+   "ZSTD_btopt": 7,
+   "ZSTD_btultra": 8,
+   "ZSTD_btultra2": 9,
+   "ZSTD_c_compressionLevel": 100,
+   "ZSTD_c_windowLog": 101,
+   "ZSTD_c_hashLog": 102,
+   "ZSTD_c_chainLog": 103,
+   "ZSTD_c_searchLog": 104,
+   "ZSTD_c_minMatch": 105,
+   "ZSTD_c_targetLength": 106,
+   "ZSTD_c_strategy": 107,
+   "ZSTD_c_enableLongDistanceMatching": 160,
+   "ZSTD_c_ldmHashLog": 161,
+   "ZSTD_c_ldmMinMatch": 162,
+   "ZSTD_c_ldmBucketSizeLog": 163,
+   "ZSTD_c_ldmHashRateLog": 164,
+   "ZSTD_c_contentSizeFlag": 200,
+   "ZSTD_c_checksumFlag": 201,
+   "ZSTD_c_dictIDFlag": 202,
+   "ZSTD_c_nbWorkers": 400,
+   "ZSTD_c_jobSize": 401,
+   "ZSTD_c_overlapLog": 402,
+   "ZSTD_d_windowLogMax": 100,
+   "ZSTD_CLEVEL_DEFAULT": 3,
+   "ZSTD_error_no_error": 0,
+   "ZSTD_error_GENERIC": 1,
+   "ZSTD_error_prefix_unknown": 10,
+   "ZSTD_error_version_unsupported": 12,
+   "ZSTD_error_frameParameter_unsupported": 14,
+   "ZSTD_error_frameParameter_windowTooLarge": 16,
+   "ZSTD_error_corruption_detected": 20,
+   "ZSTD_error_checksum_wrong": 22,
+   "ZSTD_error_literals_headerWrong": 24,
+   "ZSTD_error_dictionary_corrupted": 30,
+   "ZSTD_error_dictionary_wrong": 32,
+   "ZSTD_error_dictionaryCreation_failed": 34,
+   "ZSTD_error_parameter_unsupported": 40,
+   "ZSTD_error_parameter_combination_unsupported": 41,
+   "ZSTD_error_parameter_outOfBound": 42,
+   "ZSTD_error_tableLog_tooLarge": 44,
+   "ZSTD_error_maxSymbolValue_tooLarge": 46,
+   "ZSTD_error_maxSymbolValue_tooSmall": 48,
+   "ZSTD_error_stabilityCondition_notRespected": 50,
+   "ZSTD_error_stage_wrong": 60,
+   "ZSTD_error_init_missing": 62,
+   "ZSTD_error_memory_allocation": 64,
+   "ZSTD_error_workSpace_tooSmall": 66,
+   "ZSTD_error_dstSize_tooSmall": 70,
+   "ZSTD_error_srcSize_wrong": 72,
+   "ZSTD_error_dstBuffer_null": 74,
+   "ZSTD_error_noForwardProgress_destFull": 80,
+   "ZSTD_error_noForwardProgress_inputEmpty": 82
+  },
+  true
+ ],
+ "lengths": [
+  [
+   3,
+   "asyncBufferWrapper"
+  ],
+  [
+   2,
+   "syncBufferWrapper"
+  ],
+  [
+   1,
+   "createDeflate"
+  ],
+  [
+   1,
+   "Deflate"
+  ],
+  [
+   3,
+   "asyncBufferWrapper"
+  ],
+  [
+   1,
+   "Gzip"
+  ]
+ ],
+ "odd options": [
+  "Gzip",
+  true
+ ]
+}

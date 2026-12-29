@@ -77,8 +77,8 @@ def test_an_es_module_main_file_runs(program, name):
 
 def test_a_builtin_that_is_not_written(program):
     with pytest.raises(js.ThrownError) as thrown:
-        program({}).evaluate("require('zlib')")
-    assert thrown.value.message == "node:zlib is not supported yet by fastenough.js"
+        program({}).evaluate("require('dgram')")
+    assert thrown.value.message == "node:dgram is not supported yet by fastenough.js"
     assert thrown.value.value.get("code") == "ERR_NOT_SUPPORTED_YET"
 
 

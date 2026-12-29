@@ -1,0 +1,218 @@
+{
+ "members": [
+  "hellohello",
+  [
+   "end 50"
+  ]
+ ],
+ "junk": [
+  "hello",
+  [
+   "error Z_DATA_ERROR incorrect header check"
+  ]
+ ],
+ "zlib junk": [
+  "hello",
+  [
+   "end 13"
+  ]
+ ],
+ "byte by byte": [
+  "hello",
+  [
+   "end 25"
+  ]
+ ],
+ "unzip byte by byte": [
+  "hellohello",
+  [
+   "end 50"
+  ]
+ ],
+ "truncated": [
+  "h",
+  [
+   "error Z_BUF_ERROR unexpected end of file"
+  ]
+ ],
+ "magic split": [
+  "hello",
+  [
+   "error Z_BUF_ERROR unexpected end of file"
+  ]
+ ],
+ "zeros": [
+  "hello",
+  [
+   "end 25"
+  ]
+ ],
+ "reject": [
+  "hello",
+  [
+   "error ERR_TRAILING_JUNK_AFTER_STREAM_END Trailing junk found after the end of the compressed stream"
+  ]
+ ],
+ "not gzip": [
+  "",
+  [
+   "error Z_DATA_ERROR incorrect header check"
+  ]
+ ],
+ "flush": [
+  [
+   "789c4a4c4a06000000ffff",
+   3
+  ],
+  [
+   "789c4a4c4a06000000ffff",
+   3
+  ],
+  [
+   "789c4a4c4a06000000ffff4a4c4a0608",
+   6
+  ],
+  "abcabc"
+ ],
+ "params deflate": "one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two three",
+ "params gzip": "one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two three",
+ "params raw": "one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one one two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two two three",
+ "params before write": "hello hello",
+ "params 10 0": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"level\" is out of range. It must be >= -1 and <= 9. Received 10"
+  ]
+ },
+ "params 1 7": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"strategy\" is out of range. It must be >= 0 and <= 4. Received 7"
+  ]
+ },
+ "params 1 0": {
+  "threw": [
+   "TypeError",
+   "ERR_INVALID_ARG_TYPE",
+   null,
+   "The \"level\" argument must be of type number. Received type string ('1')"
+  ]
+ },
+ "flush kind": {
+  "threw": [
+   "RangeError",
+   "ERR_OUT_OF_RANGE",
+   null,
+   "The value of \"kind\" is out of range. It must be >= 0 and <= 5. Received 99"
+  ]
+ },
+ "reset": {
+  "threw": [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ]
+ },
+ "close": [
+  true,
+  true,
+  "event",
+  "callback",
+  "ERR_STREAM_DESTROYED"
+ ],
+ "after destroy": [
+  "ERR_INTERNAL_ASSERTION",
+  true
+ ],
+ "destroy during a job": [
+  "written"
+ ],
+ "flush after end": "flushed",
+ "backpressure": [
+  [
+   true,
+   true
+  ],
+  10000000,
+  16384
+ ],
+ "chunkSize": [
+  64,
+  64,
+  64,
+  8
+ ],
+ "pipeline": [
+  null,
+  true
+ ],
+ "pipeline error": [
+  "Error",
+  "Z_DATA_ERROR",
+  -3,
+  "incorrect header check"
+ ],
+ "callbacks": [
+  [
+   25,
+   true
+  ],
+  [
+   5,
+   true
+  ],
+  [
+   "Error",
+   "Z_DATA_ERROR",
+   -3,
+   "incorrect header check"
+  ],
+  [
+   "RangeError",
+   "ERR_BUFFER_TOO_LARGE",
+   null,
+   "Cannot create a Buffer larger than 1 bytes"
+  ],
+  [
+   null,
+   false
+  ]
+ ],
+ "many at once": [
+  "item 0",
+  "item 1",
+  "item 2",
+  "item 3",
+  "item 4",
+  "item 5",
+  "item 6",
+  "item 7",
+  "item 8",
+  "item 9",
+  "item 10",
+  "item 11",
+  "item 12",
+  "item 13",
+  "item 14",
+  "item 15",
+  "item 16",
+  "item 17",
+  "item 18",
+  "item 19",
+  "item 20",
+  "item 21",
+  "item 22",
+  "item 23",
+  "item 24",
+  "item 25",
+  "item 26",
+  "item 27",
+  "item 28",
+  "item 29"
+ ]
+}

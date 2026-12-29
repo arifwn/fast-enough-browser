@@ -304,4 +304,10 @@ E('ERR_CHILD_PROCESS_IPC_REQUIRED',
   "Forked processes must have an IPC channel, missing value 'ipc' in %s");
 E('ERR_INVALID_HANDLE_TYPE', 'This handle type cannot be sent', TypeError);
 
+// js-node-zlib.
+E('ERR_BUFFER_TOO_LARGE', 'Cannot create a Buffer larger than %s bytes', RangeError);
+E('ERR_TRAILING_JUNK_AFTER_STREAM_END',
+  'Trailing junk found after the end of the compressed stream', TypeError);
+E('ERR_ZSTD_INVALID_PARAM', '%s is not a valid zstd parameter', RangeError);
+
 module.exports = { codes, E, describeReceived };
