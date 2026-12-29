@@ -144,6 +144,11 @@ const lazyGlobals = [
     'TextEncoderStream'],
   ['TextDecoderStream', 'internal/webstreams/encoding',
     'TextDecoderStream'],
+  // js-node-zlib.
+  ['CompressionStream', 'internal/webstreams/compression',
+    'CompressionStream'],
+  ['DecompressionStream', 'internal/webstreams/compression',
+    'DecompressionStream'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {

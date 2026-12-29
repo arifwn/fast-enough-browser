@@ -1,0 +1,7 @@
+https://github.com/web-platform-tests/wpt
+commit db49fbe837e09ba20962e232f6cd5c5085e5cde3
+compression/ (without idlharness and the brotli-only tentative file)
+The tests run with ../webstreams/resources/testharness.js.
+third_party/pako is pako, under its own licence (LICENSE, MIT and Zlib).
+The test replaces fetch of WPT's media files (not kept here) with made-up text,
+and skips compression-large-flush-output.any.js for its run time.

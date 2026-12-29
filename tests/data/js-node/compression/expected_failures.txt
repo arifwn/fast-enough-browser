@@ -1,0 +1,87 @@
+# Brotli has no standard library module: CompressionStream('brotli') and
+# DecompressionStream('brotli') throw ERR_NOT_SUPPORTED_YET. The shared
+# buffer cases need WebAssembly to make one.
+compression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for deflate
+compression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for deflate
+compression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for deflate-raw
+compression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for deflate-raw
+compression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for gzip
+compression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for gzip
+compression-bad-chunks.any.js: chunk of type undefined should error the stream for brotli
+compression-bad-chunks.any.js: chunk of type null should error the stream for brotli
+compression-bad-chunks.any.js: chunk of type numeric should error the stream for brotli
+compression-bad-chunks.any.js: chunk of type object, not BufferSource should error the stream for brotli
+compression-bad-chunks.any.js: chunk of type array should error the stream for brotli
+compression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for brotli
+compression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for brotli
+compression-including-empty-chunk.any.js: the result of compressing [,Hello,Hello] with brotli should be 'HelloHello'
+compression-including-empty-chunk.any.js: the result of compressing [Hello,,Hello] with brotli should be 'HelloHello'
+compression-including-empty-chunk.any.js: the result of compressing [Hello,Hello,] with brotli should be 'HelloHello'
+compression-multiple-chunks.any.js: compressing 2 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 3 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 4 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 5 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 6 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 7 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 8 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 9 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 10 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 11 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 12 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 13 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 14 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 15 chunks with brotli should work
+compression-multiple-chunks.any.js: compressing 16 chunks with brotli should work
+compression-output-length.any.js: the length of brotli data should be shorter than that of the original data
+compression-stream.any.js: brotli empty data should be reinflated back to its origin
+compression-stream.any.js: brotli small amount data should be reinflated back to its origin
+compression-stream.any.js: brotli large amount data should be reinflated back to its origin
+decompression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for deflate
+decompression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for deflate
+decompression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for deflate-raw
+decompression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for deflate-raw
+decompression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for gzip
+decompression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for gzip
+decompression-bad-chunks.any.js: chunk of type undefined should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type null should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type numeric should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type object, not BufferSource should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type array should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type SharedArrayBuffer should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type shared Uint8Array should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type invalid deflate bytes should error the stream for brotli
+decompression-bad-chunks.any.js: chunk of type invalid gzip bytes should error the stream for brotli
+decompression-buffersource.any.js: chunk of type ArrayBuffer should work for brotli
+decompression-buffersource.any.js: chunk of type Int8Array should work for brotli
+decompression-buffersource.any.js: chunk of type Uint8Array should work for brotli
+decompression-buffersource.any.js: chunk of type Uint8ClampedArray should work for brotli
+decompression-buffersource.any.js: chunk of type Int16Array should work for brotli
+decompression-buffersource.any.js: chunk of type Uint16Array should work for brotli
+decompression-buffersource.any.js: chunk of type Int32Array should work for brotli
+decompression-buffersource.any.js: chunk of type Uint32Array should work for brotli
+decompression-buffersource.any.js: chunk of type Float16Array should work for brotli
+decompression-buffersource.any.js: chunk of type Float32Array should work for brotli
+decompression-buffersource.any.js: chunk of type Float64Array should work for brotli
+decompression-buffersource.any.js: chunk of type DataView should work for brotli
+decompression-correct-input.any.js: decompressing brotli input should work
+decompression-corrupt-input.any.js: the unchanged input for 'brotli' should decompress successfully
+decompression-corrupt-input.any.js: truncating the input for 'brotli' should give an error
+decompression-corrupt-input.any.js: trailing junk for 'brotli' should give an error
+decompression-empty-input.any.js: decompressing brotli empty input should work
+decompression-extra-input.any.js: decompressing brotli input with extra pad should still give the output
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 1 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 2 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 3 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 4 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 5 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 6 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 7 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 8 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 9 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 10 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 11 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 12 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 13 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 14 should work in brotli
+decompression-split-chunk.any.js: decompressing splitted chunk into pieces of size 15 should work in brotli
+decompression-uint8array-output.any.js: decompressing brotli output should give Uint8Array chunks
