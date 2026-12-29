@@ -634,13 +634,12 @@ Differences from Node:
 
 ### `error.stack`
 
-This part is in the engine (`runtime/error_stack.py` and `builtins/error.py`), so every script has it. As V8, every error made by an `Error` constructor or thrown by the engine has an own accessor property `stack` (not enumerable, configurable), and `Error.captureStackTrace(object, constructorOpt)` puts the same one on any object. Making an error only notes its frames, one tuple each; the text is made on the first read, when the header (`name: message`, as `Error.prototype.toString`) is computed and may run getters. `Error.stackTraceLimit` (10) bounds the frames; a value that is not a number, or deleting it, makes `stack` `undefined`, and 0 leaves the header. The setter keeps the accessor and stores the value.
+This part is in the engine (`runtime/error_stack.py` and `builtins/error.py`), so every script has it. As V8, every error made by an `Error` constructor or thrown by the engine has an own accessor property `stack` (not enumerable, configurable), and `Error.captureStackTrace(object, constructorOpt)` puts the same one on any object. Making an error only notes its frames, one tuple each; the text is made on the first read, when `Error.prepareStackTrace(error, callSites)` runs if it is a function (read without invoking getters) and otherwise the header (`name: message`, as `Error.prototype.toString`) is computed and may run getters. `Error.stackTraceLimit` (10) bounds the frames; a value that is not a number, or deleting it, makes `stack` `undefined`, and 0 leaves the header (or an empty CallSite array for `Error.prepareStackTrace`). The setter keeps the accessor and stores the value. Each CallSite shares one prototype per realm and provides `getFileName`, `getLineNumber`, `getColumnNumber`, `getFunctionName`, `getFunction`, `getThis`, `getTypeName`, `getMethodName`, `isNative`, `isToplevel`, `isEval`, `isConstructor`, `isAsync`, `isPromiseAll`, `getPromiseIndex`, `getScriptNameOrSourceURL`, `getEvalOrigin`, `getScriptHash`, and `toString`.
 
 Differences from Node 26.15.0:
 
 - `-e` and `-p` code does not have the built-in modules as globals (`fs`, `path`, ...; Node defines them, and there the bare name `crypto` is the module while `globalThis.crypto` stays Web Crypto). The REPL has them.
-- No `Error.prepareStackTrace` and no CallSite objects.
-- No frames of built-ins (`at Array.map (<anonymous>)`, `at gen.next (<anonymous>)`), no `at async f` frames of awaiting async functions, no `[as name]`, and `eval` and `Function` code is named by its script URL without `eval at ...`.
+- No frames of built-ins (`at Array.map (<anonymous>)`, `at gen.next (<anonymous>)`), no `at async f` frames of awaiting async functions (`CallSite.isAsync()`, `isPromiseAll()` are always `false` and `getPromiseIndex()` is `null`), no `[as name]`, `eval` and `Function` code is named by its script URL without `eval at ...` in default `stack` strings, and `getEvalOrigin()` for `new Function(...)` names the call site rather than the construction site.
 - V8 infers a name for a function from what it is assigned to (`Foo.prototype.run = function () {}` gives `at Foo.run`); here it is `at Foo.<anonymous>`.
 - A class without a constructor of its own has the place `(<anonymous>)`.
 - The message of an error the engine throws is this engine's wording.
@@ -660,7 +659,9 @@ Differences from Node 26.15.0:
 
 ### The event loop and timers
 
-`loop.py` is Node's loop in Python, without an I/O phase: the timers that are due, then the immediates queued before that phase, sleeping until the next timer when there is nothing else to do. After the script and after each callback it runs the `process.nextTick` queue, then a microtask checkpoint, until both are empty, and then deals with the rejections nothing handled. The loop ends when nothing referenced is left; if `process` is loaded it emits `beforeExit` (which may add work) and `exit`. The timer queue is in Python and the callbacks are called from it, so that no host function calls JS that calls back into it. `EventLoop.clock` and `EventLoop.sleep` (milliseconds) can be replaced, so tests of timers take no time.
+`loop.py` is Node's loop in Python: the timers that are due, the **poll** phase (blocking in `selectors.DefaultSelector.select(timeout)` until the next timer, or polling with timeout 0 when `setImmediate` callbacks or completions are pending), and then the immediates queued before that phase. The poll phase dispatches registered I/O file descriptors (`IoHandle`) and a worker-thread completion queue (`JobHandle`) woken via a non-blocking `os.pipe()`. Worker threads never touch the realm or run JS: they return Python values or `OSError`s, and the loop thread converts them and calls one JS callback. Both `IoHandle` and `JobHandle` support `ref()`/`unref()` and keep `_alive()` true while referenced. After the script and after each callback it runs the `process.nextTick` queue, then a microtask checkpoint, until both are empty, and then deals with the rejections nothing handled. The loop ends when nothing referenced is left; if `process` is loaded it emits `beforeExit` (which may add work) and `exit`. The timer queue is in Python and the callbacks are called from it, so that no host function calls JS that calls back into it. `EventLoop.clock` and `EventLoop.sleep` (milliseconds) can be replaced, so tests of timers take no time (the fake clock path is used when no I/O sources or pending jobs exist).
+
+`fs` callback and `fs/promises` operations (`lib/internal/fs/utils.js`, `bindings/fs.py`) run their system calls on a lazy worker thread pool sized from `UV_THREADPOOL_SIZE` (default 4, clamped `1..1024`), reading large files in chunks on the worker and delivering callbacks and promise resolutions in the poll phase (`fs.exists`, `fs.read`, and `fs.write` callback wrappers in `lib/fs.js` still schedule via `setImmediate`).
 
 `setTimeout`, `setInterval`, `setImmediate`, their `clear*`, `Timeout` and `Immediate` objects, `timers` and `timers/promises` work, with Node's `TimeoutOverflowWarning`, `TimeoutNegativeWarning` and `TimeoutNaNWarning`. `queueMicrotask` checks its argument as Node does.
 
@@ -670,10 +671,9 @@ Differences from Node 26.15.0:
 
 Differences from Node 26.15.0:
 
-- No I/O phase, so no close callbacks, sockets or watchers.
+- `process.stdin` still has no I/O: it has only `fd` and `isTTY` and nothing can be read from it. Sockets, filesystem watchers, and `net`/`dgram` handles are not implemented yet. `stdout` and `stderr` are `EventEmitter`s with `write` and `end`, not streams; a write is done at once and always returns true.
 - No `rejectionHandled` event.
 - A `process.nextTick` costs about 0.2 ms on the reference engine.
-- `process.stdin` has only `fd` and `isTTY`: nothing can be read. `stdout` and `stderr` are `EventEmitter`s with `write` and `end`, not streams; a write is done at once and always returns true.
 - `versions` holds `node`, `unicode` and `fastenough`, `release` has only `name` and `lts`, `features` and `config` are minimal, and `process.title` does not rename the process.
 - `memoryUsage()` gives the peak resident size as `rss` (0 on Windows) and 0 for everything else.
 - Timers are kept by time of expiry, not in Node's lists per duration. A callback here takes longer than in V8, so which of a short timer and an immediate comes first can differ, as it can in Node under load.
@@ -755,6 +755,20 @@ Known differences from Node 26.15.0:
 - **Size limits**: an XOF output above 2^29 - 1 bytes, a derived key above 1 GiB and `scrypt` parameters needing more than 2 GiB throw a `RangeError`; `randomBytes` is bounded by the agent's memory limit.
 - **Errors of `getRandomValues`**: there is no `DOMException` global, so `TypeMismatchError` and `QuotaExceededError` have Node's names, messages and codes but are plain `Error` subclasses.
 - **The `crypto` global**: it is not enumerable and can be assigned (Node's is an enumerable getter without a setter). Under `-e` and `-p` it is the Web Crypto object, where Node gives the module; in the REPL it is the module, where Node gives the Web Crypto object.
+
+## js.node: child_process
+
+`require('child_process')` (`lib/child_process.js`, `bindings/child_process.py` over `subprocess`) provides the synchronous and buffered asynchronous process APIs, loaded lazily on first `require`:
+
+- **Synchronous**: `spawnSync(command, args, options)`, `execSync(command, options)` and `execFileSync(file, args, options)` with `input`, `encoding`, `cwd` (resolved against `runtime.cwd`), `env` (defaulting to `runtime.env`), `timeout`, `maxBuffer` (default 1 MiB, `ENOBUFS` on `spawnSync`), `shell` (`boolean | string`), `stdio` (`'pipe' | 'ignore' | 'inherit'` or 3-element array, writing captured output to `runtime.stdout`/`runtime.stderr` when those streams have no file descriptor), and `killSignal`. Results carry `status`, `signal`, `stdout`, `stderr`, `pid`, `output` and `error`; `execSync`/`execFileSync` throw `Command failed: ...` with `status`, `signal`, `stdout`, `stderr`, `output` and `pid` (or the `spawnSync` `ENOENT`/`ETIMEDOUT`/`ENOBUFS` error).
+- **Buffered asynchronous**: `exec(command, options, callback)` and `execFile(file, args, options, callback)` wait for the subprocess on a worker thread and deliver `(error, stdout, stderr)` in the poll phase, with `util.promisify.custom` returning `{ stdout, stderr }` (and attaching `.child`). They return a `ChildProcess` (`EventEmitter` subclass) with `pid`, `exitCode`, `signalCode`, `killed`, `spawnfile`, `spawnargs`, `kill(signal)`, `ref()`, and `unref()`, emitting `'exit'`, `'close'` and `'error'`.
+- **Missing streaming APIs**: `spawn` and `fork` require streams and throw `ERR_NOT_SUPPORTED_YET` naming them (`child_process.spawn()`, `child_process.fork()`).
+
+Known differences from Node 26.15.0:
+
+- `spawn` and `fork` are not implemented (`ERR_NOT_SUPPORTED_YET`), and `ChildProcess` has no `stdin`/`stdout`/`stderr` stream properties or IPC `send()`/`disconnect()`/`channel`.
+- `spawnSync`, `exec`, and `execFile` do not support `uid`, `gid`, `argv0`, `windowsHide`, `windowsVerbatimArguments`, `serialization`, `AbortSignal`, or custom extra file descriptors beyond `stdio[0..2]`.
+- `exec` and `execFile` do not emit `'spawn'`, and `execFile` errors on `maxBuffer` use `RangeError [ERR_CHILD_PROCESS_STDIO_MAXBUFFER]` without killing descendant processes in a process group.
 
 ## Current state
 

@@ -1,9 +1,10 @@
 """The structured frames behind ``error.stack`` (V8's, not ECMA-262's).
 
-Making an error only notes where it was made, one tuple a frame; the text is
-formatted on the first read (``builtins/error.py``). The record is kept in the
-object's private elements under a key no script can name, so that any object
-can have one (``Error.captureStackTrace``).
+Making an error only notes where it was made, one tuple a frame; the text (or
+``Error.prepareStackTrace`` result) is computed on the first read
+(``builtins/error.py``). The record is kept in the object's private elements
+under a key no script can name, so that any object can have one
+(``Error.captureStackTrace``).
 
 This module reads only ``agent.contexts``, so that ``runtime/errors.py`` can
 use it without importing the interpreter.
@@ -30,16 +31,19 @@ KEY = _Key()
 
 class StackRecord:
     """What ``stack`` of one object answers with. ``text`` is the value once it
-    is made or assigned; until then ``holder`` and ``frames`` make it.
+    is made or assigned; until then ``holder``, ``realm`` and ``frames`` make it.
     """
 
-    __slots__ = ("frames", "holder", "text")
+    __slots__ = ("frames", "holder", "preparing", "realm", "text")
 
-    def __init__(self, holder: Any, frames: Any, text: Any = None) -> None:
+    def __init__(self, holder: Any, realm: Any, frames: Any, text: Any = None) -> None:
         self.holder = holder
-        #: ``(function, script, node, environment)`` a frame, innermost first.
+        self.realm = realm
+        #: ``(function, script, node, env, strict, eval_caller)`` per frame,
+        #: innermost first.
         self.frames = frames
         self.text = text
+        self.preparing = False
 
 
 def _limit(realm: Any) -> int | None:
@@ -67,17 +71,37 @@ def capture(realm: Any, skip_until: Any = None) -> tuple[Any, ...] | None:
         return None
     frames: list[Any] = []
     if limit:
-        for cx in reversed(realm.agent.contexts):
+        contexts = realm.agent.contexts
+        seen_strict = False
+        for i in range(len(contexts) - 1, -1, -1):
+            cx = contexts[i]
             if skip_until is not None:
                 if cx.function is skip_until:
                     skip_until = None
                 continue
+            if cx.strict:
+                seen_strict = True
             script = cx.script
             if script is None:
                 continue
             function = cx.function
             env = None if function is None else cx.variable_environment
-            frames.append((function, script, cx.node, env))
+            eval_caller = None
+            if hasattr(script, "referrer"):
+                for j in range(i - 1, -1, -1):
+                    prev = contexts[j]
+                    if prev.script is not None:
+                        prev_env = (
+                            None if prev.function is None else prev.variable_environment
+                        )
+                        eval_caller = (
+                            prev.function,
+                            prev.script,
+                            prev.node,
+                            prev_env,
+                        )
+                        break
+            frames.append((function, script, cx.node, env, seen_strict, eval_caller))
             if len(frames) == limit:
                 break
     return tuple(frames)
@@ -90,7 +114,7 @@ def define_stack(obj: Any, realm: Any, skip_until: Any = None) -> Any:
     if "%ErrorStackGetter%" not in realm.intrinsics:
         return None
     frames = capture(realm, skip_until)
-    record = StackRecord(obj, frames, Undefined if frames is None else None)
+    record = StackRecord(obj, realm, frames, Undefined if frames is None else None)
     elements = obj.private_elements
     if elements is None:
         elements = obj.private_elements = {}
