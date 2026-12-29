@@ -29,6 +29,28 @@ LOOPS = {
         "(function () { function f(a) { return a + 1 }"
         " var s = 0; for (var i = 0; i < N; i++) s = f(s) })()"
     ),
+    "method call, two arguments": (
+        "(function () { var o = {x: 0, m(a, b) { return a + b }}, s = 0;"
+        " for (var i = 0; i < N; i++) s = o.m(s, i) })()"
+    ),
+    "property writes": (
+        "(function () { function P(v) { this.x = v; this.y = v }"
+        " P.prototype.put = function (v) { this.x = v; this.y = v };"
+        " var p = new P(0); for (var i = 0; i < N; i++) p.put(i) })()"
+    ),
+    "closure, made and called": (
+        "(function () { var s = 0; for (var i = 0; i < N; i++) {"
+        " const add = (a) => a + i; s = add(s) } })()"
+    ),
+    "if and && on properties": (
+        "(function () { var o = {a: true, b: {c: 1}, d: null}, s = 0;"
+        " for (var i = 0; i < N; i++) {"
+        " if (o.a && o.b.c === 1 && typeof o.d !== 'function') s++ } })()"
+    ),
+    "object literal": (
+        "(function () { var o; for (var i = 0; i < N; i++)"
+        " o = {a: i, b: null, c: 'x', d: true} })()"
+    ),
     "generator, per value": (
         "(function () { function* gen() { for (var i = 0; i < N; i++) yield i }"
         " var s = 0; for (const x of gen()) s += x })()"
