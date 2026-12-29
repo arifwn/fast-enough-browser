@@ -1,0 +1,198 @@
+{
+ "first": {
+  "socket": 0,
+  "status": 200,
+  "authorized": true,
+  "data": "GET /a 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "again": {
+  "socket": 0,
+  "status": 200,
+  "authorized": true,
+  "data": "POST /b 127.0.0.1 true false false false a body",
+  "reusedSocket": true
+ },
+ "unchecked": {
+  "socket": 1,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "checked again": {
+  "socket": 0,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": true
+ },
+ "unchecked, other ca": {
+  "socket": 2,
+  "status": 200,
+  "authorized": false,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "other ca": {
+  "socket": 3,
+  "error": "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "reusedSocket": false
+ },
+ "no ca": {
+  "socket": 4,
+  "error": "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "reusedSocket": false
+ },
+ "other name": {
+  "socket": 5,
+  "error": "ERR_TLS_CERT_ALTNAME_INVALID",
+  "reusedSocket": false
+ },
+ "other host header": {
+  "socket": 6,
+  "error": "ERR_TLS_CERT_ALTNAME_INVALID",
+  "reusedSocket": false
+ },
+ "good host header": {
+  "socket": 7,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / localhost true false localhost false ",
+  "reusedSocket": false
+ },
+ "lowest version": {
+  "socket": 8,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "protocols": {
+  "socket": 9,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true http/1.1 false false ",
+  "reusedSocket": false
+ },
+ "own check": {
+  "socket": 10,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "same own check": {
+  "socket": 11,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "same own check again": {
+  "socket": 12,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "own check refusing": {
+  "socket": 13,
+  "error": "not this one",
+  "reusedSocket": false
+ },
+ "after it all": {
+  "socket": 0,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": true
+ },
+ "new session": {
+  "socket": 14,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "resumed session": {
+  "socket": 15,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false true ",
+  "reusedSocket": false
+ },
+ "other options, other session": {
+  "socket": 16,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "no agent": {
+  "socket": 17,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "no cache": {
+  "socket": 18,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "no cache again": {
+  "socket": 19,
+  "status": 200,
+  "authorized": true,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "agent option": {
+  "socket": 20,
+  "status": 200,
+  "authorized": false,
+  "data": "GET / 127.0.0.1 true false false false ",
+  "reusedSocket": false
+ },
+ "url": "GET /from-url?q=1 127.0.0.1 true false false false ",
+ "names": [
+  "a:1:::::::::::::::::::::::::::::",
+  "a:1::::::s1:k:s1:p:::::::::::::::::::::::",
+  "a:1::s1:x::::::false:s::::::::::::::::::::",
+  "a:1::::::v1:aw==:::::TLSv1.2:::::::0:::::::a1:4:s1:a:::::"
+ ],
+ "defaults": {
+  "keys": [
+   "Agent",
+   "globalAgent",
+   "Server",
+   "createServer",
+   "get",
+   "request"
+  ],
+  "port": 443,
+  "protocol": "https:",
+  "keepAlive": true,
+  "sessions": 100,
+  "server": true
+ },
+ "client certificate": {
+  "socket": 21,
+  "status": 200,
+  "authorized": true,
+  "data": "Test Client",
+  "reusedSocket": false
+ },
+ "no client certificate": {
+  "socket": 22,
+  "error": "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+  "reusedSocket": false
+ },
+ "with clientError": [
+  true
+ ],
+ "without": []
+}

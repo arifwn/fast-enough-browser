@@ -14,3 +14,4 @@ exec 3>&-
 wait "$server"
 node api_cases.js > api_cases.json
 node server_cases.js > server_cases.json
+node https_cases.js > https_cases.json
