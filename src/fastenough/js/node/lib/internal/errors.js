@@ -304,4 +304,26 @@ E('ERR_CHILD_PROCESS_IPC_REQUIRED',
   "Forked processes must have an IPC channel, missing value 'ipc' in %s");
 E('ERR_INVALID_HANDLE_TYPE', 'This handle type cannot be sent', TypeError);
 
+// js-node-tls.
+E('ERR_TLS_CERT_ALTNAME_INVALID',
+  "Hostname/IP does not match certificate's altnames: %s");
+E('ERR_TLS_INVALID_PROTOCOL_VERSION',
+  '"%s" is not a valid %s TLS protocol version', TypeError);
+E('ERR_TLS_PROTOCOL_VERSION_CONFLICT',
+  'TLS protocol version "%s" conflicts with secureProtocol "%s"', TypeError);
+E('ERR_TLS_INVALID_PROTOCOL_METHOD', '%s', TypeError);
+E('ERR_TLS_HANDSHAKE_TIMEOUT', 'TLS handshake timeout');
+E('ERR_TLS_REQUIRED_SERVER_NAME',
+  '"servername" is required parameter for Server.addContext');
+E('ERR_TLS_RENEGOTIATION_DISABLED',
+  'TLS session renegotiation disabled for this socket');
+E('ERR_TLS_SNI_FROM_SERVER',
+  'Cannot issue SNI from a TLS server-side socket');
+E('ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS',
+  'The ALPNCallback and ALPNProtocols TLS options are mutually exclusive',
+  TypeError);
+E('ERR_TLS_ALPN_CALLBACK_INVALID_RESULT', (value, protocols) =>
+  `ALPN callback returned a value (${value}) that did not match any of the ` +
+  `client's offered protocols (${protocols.join(', ')})`, TypeError);
+
 module.exports = { codes, E, describeReceived };
