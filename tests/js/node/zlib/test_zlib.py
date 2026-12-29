@@ -157,3 +157,12 @@ def test_without_new_warns_once():
     assert rt.run_loop() == 0
     assert out.getvalue() == "true true\n"
     assert err.getvalue().count("[DEP0184]") == 1
+
+
+@pytest.mark.slow
+def test_pipelines_destroys_and_early_closes():
+    out, err = io.StringIO(), io.StringIO()
+    runtime = Runtime(cwd=str(DATA), stdout=out, stderr=err, env={})
+    runtime.run_script((DATA / "edges.js").read_text("utf-8"), url="[eval]")
+    assert runtime.run_loop() == 0, err.getvalue()
+    assert out.getvalue() == (DATA / "edges.txt").read_text("utf-8")
