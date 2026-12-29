@@ -24,7 +24,7 @@ import fastenough.js.api as js
 if TYPE_CHECKING:
     from fastenough.js.node.runtime import Runtime
 
-__all__ = ["create", "system_error"]
+__all__ = ["create", "system_error", "write_at_once"]
 
 _CHUNK = 65536
 
@@ -57,6 +57,20 @@ def system_error(runtime: Runtime, number: int, syscall: str) -> js.Object:
     value.set("code", code)
     value.set("syscall", syscall)
     return value
+
+
+def write_at_once(runtime: Runtime) -> None:
+    """What is written shows now, as in Node, from the time the program waits
+    for something outside it: a pipe would hold a block of output back.
+    """
+    for stream in (runtime.stdout, runtime.stderr):
+        try:
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(line_buffering=True, write_through=True)
+            stream.flush()
+        except (OSError, ValueError):
+            pass
 
 
 class _Handle:
@@ -100,17 +114,18 @@ def create(runtime: Runtime) -> js.Object:
             return "none"
         return "pipe" if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) else "file"
 
-    def open_(fd: Any, standard: Any) -> float:
+    def open_(fd: Any) -> float:
         number = int(fd)
         shared = False
-        if standard is True:
+        if number in (0, 1, 2):  # the program's stream, which may be elsewhere
+            standard = number
             real = std_fd(number)
             if real is None:
                 raise js.ThrowError(system_error(runtime, errno_codes.EBADF, "open"))
             number = -1
             # A terminal is opened again, as libuv does, so that making it
             # non-blocking does not reach what shares standard input's.
-            if os.isatty(real):
+            if standard == 0 and os.isatty(real):
                 try:
                     number = os.open(
                         os.ttyname(real), os.O_RDONLY | os.O_NOCTTY | os.O_CLOEXEC
@@ -127,6 +142,7 @@ def create(runtime: Runtime) -> js.Object:
                 raise js.ThrowError(
                     system_error(runtime, error.errno or errno_codes.EBADF, "open")
                 ) from None
+        write_at_once(runtime)
         handle = next(numbers)
         handles[handle] = _Handle(number, shared)
         return float(handle)
@@ -227,6 +243,7 @@ def create(runtime: Runtime) -> js.Object:
         if state is None or state.on_read is not None:
             return
         prepare(state)
+        runtime.stdout.flush()  # a prompt without a newline
         state.on_read = callback
         update(int(handle), state)
 
@@ -302,7 +319,7 @@ def create(runtime: Runtime) -> js.Object:
 
     for name, function, length in (
         ("kind", kind, 1),
-        ("open", open_, 2),
+        ("open", open_, 1),
         ("readStart", read_start, 2),
         ("readStop", read_stop, 1),
         ("write", write, 3),

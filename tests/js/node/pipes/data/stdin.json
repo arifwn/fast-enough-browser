@@ -1,0 +1,46 @@
+{
+  "timer_while_waiting": {
+    "stdout": "tick before data\ndata a\ndata b\ndata c\nend\nclose\n",
+    "status": 0
+  },
+  "set_encoding": {
+    "stdout": "string\nstring\nhéllo wörld\n",
+    "status": 0
+  },
+  "for_await": {
+    "stdout": "1 one\n2 two\ndone\n",
+    "status": 0
+  },
+  "pause_and_resume": {
+    "stdout": "x\ny\nend\n",
+    "status": 0
+  },
+  "paused_stdin_lets_the_program_end": {
+    "stdout": "x\nexit\n",
+    "status": 0
+  },
+  "destroy": {
+    "stdout": "x\nclose\n",
+    "status": 0
+  },
+  "from_a_file": {
+    "stdout": "from a file\n 0 undefined\n",
+    "status": 0
+  },
+  "from_dev_null": {
+    "stdout": "end\n",
+    "status": 0
+  },
+  "unread_pipe_left_open": {
+    "stdout": "done\n",
+    "status": 0
+  },
+  "made_but_unread_pipe": {
+    "stdout": "0 undefined null\n",
+    "status": 0
+  },
+  "pause_in_data_keeps_reading": {
+    "stdout": "x\nexit 2\n",
+    "status": 0
+  }
+}

@@ -1,7 +1,6 @@
 // Node's `tty` module: isatty, ReadStream, WriteStream, color depth, and cursor helpers.
 'use strict';
 
-const Readable = require('internal/streams/readable');
 const Writable = require('internal/streams/writable');
 const { codes } = require('internal/errors');
 const ttyBinding = internalBinding('tty');
@@ -242,76 +241,54 @@ function isatty(fd) {
   return NumberIsInteger(fd) && fd >= 0 && fd <= 2147483647 && ttyBinding.isatty(fd);
 }
 
-// Hook for reading a TTY fd on demand (uses fs.read in a setImmediate turn
-// until the loop's I/O phase lands).
-function readTtyFd(fd, size, callback) {
-  const fs = require('fs');
-  const { Buffer } = require('buffer');
-  const buf = Buffer.allocUnsafe(size);
-  fs.read(fd, buf, 0, size, null, (err, bytesRead) => {
-    callback(err, bytesRead, buf);
-  });
-}
+// ReadStream is made on first use: a program that only writes to a terminal
+// does not load the stream it reads with.
+let ReadStreamClass;
 
-class ReadStream extends Readable {
-  constructor(fd, options) {
-    validateFd(fd);
-    if (!ttyBinding.isatty(fd)) {
-      throw ttyInitFailed();
-    }
-    super({ autoDestroy: false, ...options });
-    this[kFd] = fd;
-    this.isTTY = true;
-    this.isRaw = false;
-    this.rawMode = false;
-  }
-
-  _read(size) {
-    readTtyFd(this[kFd], size, (err, bytesRead, buf) => {
-      if (err) {
-        if (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK') {
-          require('internal/timers/main').setImmediate(() => this._read(size));
-          return;
-        }
-        this.destroy(err);
-        return;
+function makeReadStream() {
+  const { Stream } = require('internal/stream_base');
+  return class ReadStream extends Stream {
+    constructor(fd, options) {
+      validateFd(fd);
+      if (!ttyBinding.isatty(fd)) {
+        throw ttyInitFailed();
       }
-      if (bytesRead === 0) {
-        this.push(null);
+      super(fd, { readableHighWaterMark: 0, writable: false, ...options });
+      this[kFd] = fd;
+      this.isTTY = true;
+      this.isRaw = false;
+      this.rawMode = false;
+    }
+
+    setRawMode(mode) {
+      let rawMode;
+      if (mode === 'io' || mode === 'raw') {
+        rawMode = mode;
+      } else if (typeof mode === 'string') {
+        throw new codes.ERR_INVALID_ARG_VALUE(
+          'mode', mode, "must be true, false, 'raw', or 'io'"
+        );
       } else {
-        this.push(buf.subarray(0, bytesRead));
+        rawMode = mode ? 'raw' : false;
       }
-    });
-  }
-
-  setRawMode(mode) {
-    let rawMode;
-    if (mode === 'io' || mode === 'raw') {
-      rawMode = mode;
-    } else if (typeof mode === 'string') {
-      throw new codes.ERR_INVALID_ARG_VALUE(
-        'mode', mode, "must be true, false, 'raw', or 'io'"
-      );
-    } else {
-      rawMode = mode ? 'raw' : false;
-    }
-    const ttyMode = rawMode === 'io' ? 2 : rawMode === 'raw' ? 1 : 0;
-    if (ttyMode !== 0 && !exitHookRegistered) {
-      exitHookRegistered = true;
-      require('process').on('exit', () => ttyBinding.restoreAll());
-    }
-    const errCode = ttyBinding.setRawMode(this[kFd], ttyMode);
-    if (errCode) {
-      const err = new Error(`setRawMode failed with errno ${errCode}`);
-      err.errno = -errCode;
-      err.syscall = 'setRawMode';
-      this.emit('error', err);
+      const ttyMode = rawMode === 'io' ? 2 : rawMode === 'raw' ? 1 : 0;
+      if (ttyMode !== 0 && !exitHookRegistered) {
+        exitHookRegistered = true;
+        require('process').on('exit', () => ttyBinding.restoreAll());
+      }
+      const errCode = ttyBinding.setRawMode(this[kFd], ttyMode);
+      if (errCode) {
+        const err = new Error(`setRawMode failed with errno ${errCode}`);
+        err.errno = -errCode;
+        err.syscall = 'setRawMode';
+        this.emit('error', err);
+        return this;
+      }
+      this.isRaw = rawMode !== false;
+      this.rawMode = rawMode;
       return this;
     }
-    this.isRaw = rawMode !== false;
-    this.rawMode = rawMode;
-    return this;
-  }
+  };
 }
 
 class WriteStream extends Writable {
@@ -439,6 +416,13 @@ WriteStream.prototype.isTTY = true;
 
 module.exports = {
   isatty,
-  ReadStream,
+  ReadStream: undefined,
   WriteStream,
 };
+
+Object.defineProperty(module.exports, 'ReadStream', {
+  configurable: true,
+  enumerable: true,
+  get: () => (ReadStreamClass ??= makeReadStream()),
+  set: (value) => { ReadStreamClass = value; },
+});

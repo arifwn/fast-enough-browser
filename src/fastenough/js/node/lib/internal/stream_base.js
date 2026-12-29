@@ -19,9 +19,10 @@ const kOnRead = Symbol('kOnRead');
 const kPending = Symbol('kPending');
 const kBytesRead = Symbol('kBytesRead');
 const kBytesDispatched = Symbol('kBytesDispatched');
+const kStandard = Symbol('kStandard');
 
 function start(stream) {
-  if (stream[kWanted] && !stream[kPaused] && !stream[kEnded] && stream[kHandle]) {
+  if (stream[kWanted] && (!stream[kPaused] || stream[kStandard]) && !stream[kEnded] && stream[kHandle]) {
     binding.readStart(stream[kHandle], stream[kOnRead]);
   }
 }
@@ -31,16 +32,17 @@ function stop(stream) {
 }
 
 class Stream extends Duplex {
-  // `options.standard`: `fd` is 0, 1 or 2, meaning the program's stream.
+  // An `fd` of 0, 1 or 2 means the program's stream; it is not closed.
   constructor(fd, options) {
     super({ allowHalfOpen: false, ...options });
+    this[kStandard] = fd <= 2;
     this[kPaused] = false;
     this[kWanted] = false;
     this[kEnded] = false;
     this[kPending] = null;
     this[kBytesRead] = 0;
     this[kBytesDispatched] = 0;
-    this[kHandle] = binding.open(fd, options?.standard === true);
+    this[kHandle] = binding.open(fd);
     this[kOnRead] = (error, data) => {
       if (error !== null) {
         this.destroy(error);
@@ -63,8 +65,9 @@ class Stream extends Duplex {
     start(this);
   }
 
-  // `pause()` stops reading the descriptor at once; whatever asks for data
-  // again starts it.
+  // `pause()` stops reading the descriptor at once, until something asks
+  // for data. On standard input the stream's own read-ahead counts as that,
+  // as in Node; elsewhere only `resume()`, `read()` or 'readable' do.
   pause() {
     this[kPaused] = true;
     stop(this);

@@ -205,17 +205,6 @@ function emitWarning(warning, type, code, constructor) {
 
 // Streams ----------------------------------------------------------------
 
-// Hook for reading stdin in chunks: today reads fd 0 via fs.read in a
-// setImmediate turn; replace with loop I/O once the loop's I/O phase lands.
-function readStdinChunk(fd, size, callback) {
-  const fs = require('fs');
-  const { Buffer } = require('buffer');
-  const buf = Buffer.allocUnsafe(size);
-  fs.read(fd, buf, 0, size, null, (err, bytesRead) => {
-    callback(err, bytesRead, buf);
-  });
-}
-
 function attachStdioFields(object, fd) {
   defineProperty(object, 'fd', { value: fd, enumerable: true, writable: true, configurable: true });
   defineProperty(object, 'isTTY', {
@@ -223,7 +212,7 @@ function attachStdioFields(object, fd) {
     enumerable: true,
     configurable: true,
   });
-  if (stdio.isTTY(fd)) {
+  if (fd !== 0 && stdio.isTTY(fd)) {
     defineProperty(object, 'columns', {
       get: () => stdio.columns(fd),
       enumerable: true,
@@ -233,28 +222,24 @@ function attachStdioFields(object, fd) {
   return object;
 }
 
+// Standard input (js-node-pipes): a pipe or a terminal is read on the loop, so
+// that timers run while the program waits; a file (or /dev/null) is read as a
+// file, as Node does. A runtime whose stdin has no descriptor has no input.
 function inputStream(fd) {
-  const Readable = require('internal/streams/readable');
-  const object = new Readable({
-    autoDestroy: false,
-    read(size) {
-      readStdinChunk(fd, size, (err, bytesRead, buf) => {
-        if (err) {
-          if (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK') {
-            require('internal/timers/main').setImmediate(() => this._read(size));
-            return;
-          }
-          this.destroy(err);
-          return;
-        }
-        if (bytesRead === 0) {
-          this.push(null);
-        } else {
-          this.push(buf.subarray(0, bytesRead));
-        }
-      });
-    },
-  });
+  const kind = internalBinding('stream_wrap').kind(fd);
+  let object;
+  if (kind === 'tty') {
+    const { ReadStream } = require('tty');
+    object = new ReadStream(fd);
+  } else if (kind === 'pipe') {
+    const { Stream } = require('internal/stream_base');
+    object = new Stream(fd, { writable: false });
+  } else if (kind === 'file') {
+    object = require('fs').createReadStream(null, { fd, autoClose: false });
+  } else {
+    const Readable = require('internal/streams/readable');
+    object = new Readable({ read() { this.push(null); } });
+  }
   return attachStdioFields(object, fd);
 }
 
@@ -308,16 +293,17 @@ function decodeUtf8(bytes) {
 }
 
 function createStdioStream(fd) {
+  if (fd === 0) return inputStream(fd);
   if (stdio.isTTY(fd)) {
     const tty = require('tty');
-    const ttyStream = fd === 0 ? new tty.ReadStream(fd) : new tty.WriteStream(fd);
+    const ttyStream = new tty.WriteStream(fd);
     defineProperty(ttyStream, 'fd', {
       value: fd, enumerable: true, writable: true, configurable: true,
     });
-    if (fd !== 0) ttyStream._isStdio = true;
+    ttyStream._isStdio = true;
     return ttyStream;
   }
-  return fd === 0 ? inputStream(fd) : outputStream(fd);
+  return outputStream(fd);
 }
 
 let stdoutStream;
