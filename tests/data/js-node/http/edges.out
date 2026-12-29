@@ -1,0 +1,20 @@
+200 3145728 true reused=false
+200 3145728 true reused=true
+200 3145728 true reused=true
+write returned false true
+200 3145728 true
+200 3145728 true
+readable 3145728 true
+undefined 3145728 true
+[ 'client pipeline undefined', 'server pipeline undefined' ]
+200 did not read reused=true
+200 did not read reused=true
+413 too big reused=true
+200 21 false reused=true
+res ECONNRESET aborted
+ERR_HTTP_HEADERS_SENT
+callback ERR_STREAM_WRITE_AFTER_END
+res error ERR_STREAM_WRITE_AFTER_END
+200 done reused=false
+server data ab
+client data ab

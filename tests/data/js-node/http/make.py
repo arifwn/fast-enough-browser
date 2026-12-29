@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 # Programs that talk to peers.py.
 WITH_PEERS = ["client", "agent"]
-ALONE = ["incoming", "errors", "server", "lifecycle"]
+ALONE = ["incoming", "errors", "server", "lifecycle", "edges"]
 
 
 def main(names):

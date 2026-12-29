@@ -463,7 +463,7 @@ function socketData(chunk) {
         onResponse(socket, request, parser, event);
         break;
       case 'body':
-        common.onBody(parser, socket, chunk, event[1], event[2]);
+        common.onBody(parser, socket, event[1]);
         break;
       case 'trailers':
         common.onTrailers(parser, event[1]);

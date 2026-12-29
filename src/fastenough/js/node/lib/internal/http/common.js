@@ -23,11 +23,38 @@ function createParser(response, maxHeaderSize, maxHeaders = null) {
     maxHeaderPairs: MAX_HEADER_PAIRS,
     joinDuplicateHeaders: null,
     run: (chunk) => (chunk === null ? native.finish()
-      : native.execute(chunk)),
+      : joinBodies(native.execute(chunk), chunk)),
     expect: native.expect,
     resume: native.resume,
     idle: native.idle,
   };
+}
+
+// ['body', start, end] becomes ['body', bytes]. As in Node, the pieces that
+// came together (chunks of one packet) are one.
+function joinBodies(events, chunk) {
+  const result = [];
+  let pieces = null;
+  for (const event of events) {
+    if (event[0] !== 'body') {
+      pieces = null;
+      result.push(event);
+      continue;
+    }
+    const piece = chunk.subarray(event[1], event[2]);
+    if (pieces === null) {
+      pieces = [piece];
+      result.push(['body', piece, pieces]);
+    } else {
+      pieces.push(piece);
+    }
+  }
+  for (const event of result) {
+    if (event[0] === 'body' && event[2].length > 1) {
+      event[1] = Buffer.concat(event[2]);
+    }
+  }
+  return result;
 }
 
 function parseError(code, reason, position, chunk) {
@@ -67,10 +94,10 @@ function createIncoming(Class, parser, socket, event, joinDuplicateHeaders) {
 }
 
 // The other events of a message's body.
-function onBody(parser, socket, chunk, start, end) {
+function onBody(parser, socket, piece) {
   const incoming = parser.incoming;
   if (incoming === null || incoming._skipped || incoming._dumped) return;
-  if (!incoming.push(chunk.subarray(start, end))) socket.pause();
+  if (!incoming.push(piece)) socket.pause();
 }
 
 function onTrailers(parser, raw) {

@@ -28,7 +28,7 @@ def port() -> Iterator[int]:
 
 @pytest.mark.parametrize(
     "name",
-    ["client", "agent", "errors", "server", "lifecycle"],
+    ["client", "agent", "errors", "server", "lifecycle", "edges"],
 )
 def test_program(name: str, port: int) -> None:
     out, err = io.StringIO(), io.StringIO()

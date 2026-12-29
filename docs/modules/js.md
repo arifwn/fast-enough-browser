@@ -837,7 +837,7 @@ Figures (CPython 3.15.2, Linux, `127.0.0.1`, both ends in one process): 100 MiB 
 
 Known differences from Node 26.15.0:
 
-- **Not there**: `tls`, `http`, `dgram`, `net.BlockList` and `net.SocketAddress` (they throw `ERR_NOT_SUPPORTED_YET`), `net.BoundSocket`, passing sockets or servers to child processes, and `cluster`.
+- **Not there**: `tls`, `dgram`, `net.BlockList` and `net.SocketAddress` (they throw `ERR_NOT_SUPPORTED_YET`), `net.BoundSocket`, passing sockets or servers to child processes, and `cluster`.
 - **`dns`**: the `resolve*` functions, `reverse`, `Resolver`, `setServers` and `getServers` need a DNS client and throw `ERR_NOT_SUPPORTED_YET`. Lookups have their own thread pool instead of sharing the one of `fs`.
 - **Sockets**: no `onread` option, `setTypeOfService`/`getTypeOfService` or legacy `_connecting`, `_bytesDispatched` and `_reset`. `new net.Socket({ fd })` takes only sockets; a pipe or file descriptor throws `ENOTSOCK`. `_handle` is our own object, not libuv's wrap. `_writev` joins the chunks and sends them once, without `writev(2)`.
 - **Servers**: `listen` takes no handle or `{ fd }`, and ignores `exclusive`, `reusePort`, `readableAll` and `writableAll`.
@@ -868,6 +868,27 @@ Known differences from Node 26.15.0:
 - **Errors**: a `start`, `write` or other method that is not a function throws `ERR_INVALID_ARG_TYPE` where Node's `start: 1` throws a plain `TypeError`. The `constructor` of the coded errors thrown here is `TypeError` or `RangeError`, as in Node; other `js.node` errors have a subclass there.
 - **`inspect`**: at depths other than the default, how far the fields of a stream are shown can differ by one level.
 
+## js.node: http
+
+`require('http')`: `request`, `get`, `ClientRequest`, `IncomingMessage`, `OutgoingMessage`, `Agent` and `globalAgent` (keep-alive on), `createServer`, `Server`, `ServerResponse`, `METHODS`, `STATUS_CODES`, the header validators, with Node 26.15.0's errors.
+
+- **Parser**: `bindings/http_parser.py` is HTTP/1.x in Python, as strict as llhttp is by default (no `insecureHTTPParser`, which throws `ERR_NOT_SUPPORTED_YET`), and linear in its input. It never calls JS: each chunk gives a list of events, and body pieces are slices of the chunk. It was compared with Node's parser on a few thousand inputs, each also cut at every byte.
+- **JS**: `lib/http.js` and `lib/internal/http/` (`incoming`, `outgoing`, `client`, `agent`, `server`). An `https` module builds on them: `ClientRequest` takes `createConnection`, `_defaultAgent` and an agent of another `protocol`, and `internal/http/server` exports `storeHTTPOptions`, `connectionListener`, `setupConnectionsTracking` and `httpServerPreClose`.
+- **Tests**: `tests/js/node/http/`, against what Node printed (`tests/data/js-node/http/make.py`): the client against a plain Python socket server, the server against raw bytes over `net`, and both ends in JS.
+- **Speed**: the interpreter sets it. On CPython 3.15.2, one small request and response with both ends in one process takes about 75 ms (Node: 0.3 ms), with or without keep-alive; 16 MiB takes about 2.5 s each way (Node: 0.06 s). Measured on an 8-core machine that was also busy with other work.
+- **With `express` 5**: routes, `express.json`, `express.static`, `sendFile`, redirects and the error pages give Node's responses, but only with `zlib` and `diagnostics_channel` to `require` (`body-parser` and `router` load them at once).
+
+Known differences from Node 26.15.0:
+
+- **Missing**: `fetch`, `http2`, `diagnostics_channel` and its HTTP channels, `WebSocket`, `CloseEvent`, `MessageEvent`, `setGlobalProxyFromEnv` and the `proxyEnv` option, `setMaxIdleHTTPParsers`, `--max-http-header-size` (`maxHeaderSize` is always 16 KiB unless an option says otherwise), and the `_http_*` module names.
+- **Upgrade with a body**: a server's `'upgrade'` is emitted when the request's body has arrived, and `socket` is the connection itself. Node emits it at the head, with a stream in front of the socket.
+- **Parser errors**: the same `code` and `reason`; `bytesParsed` differs for `HPE_PAUSED_H2_UPGRADE` and by one byte in a few others. `'clientError'` comes with the same fields.
+- **Header lists**: a client keeps at most `maxHeadersCount` headers, and `rawHeaders` of a long response is cut to them; a list of up to 32 headers is whole, as in Node.
+- **Free sockets**: a socket in an agent's pool that receives data is closed by a `'data'` listener, not by replacing the handle's reader.
+- **The server's socket**: the server reads it with `'data'` listeners, where Node's parser takes the handle itself. A program that adds its own `'data'` listener sees the same bytes beside the server, and `socket.listenerCount('data')` counts the server's.
+- **Order**: when a handler answers before reading the body, the request's `'end'` can come before the response's `'close'`, where Node has `'close'` first.
+- **Timers**: the request and headers timeouts are checked every `connectionsCheckingInterval` against the wall clock.
+
 ## Current state
 
 Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.
@@ -882,7 +903,7 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 - `js.python.runtime` and `js.python.builtins`: the object model, the abstract operations, realms, environments, `Proxy`, and the built-ins.
 - `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery, promises seen from the host (`create_promise`, `promise_state`, `promise_result`), and modules (`compile_module`, `create_json_module`, `create_synthetic_module`, the load hook).
 - `js.test262`: the runner, for any engine of `js.api`.
-- `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop with its poll phase and a worker pool, `events` (with `events.on`), `path`, `Buffer`, `fs` (synchronous, callbacks on worker threads, promises and streams), `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`, `crypto` (hashes, HMAC, random values, key derivation, and `Transform` streams), `tty`, `child_process` (`spawn`, `fork` with a JSON channel, the synchronous and buffered forms), `stream` and `stream/promises`, Web Streams (`stream/web`, the globals, `stream/consumers`), `net` and `dns.lookup`, a non-blocking `process.stdin`, `URL`, `url` and `querystring`, `EventTarget`, `AbortController`, `DOMException`, `structuredClone`, and `Error.prepareStackTrace` with CallSites; `semver`, `minimist`, `marked`, `chalk`, `nanoid`, `uuid`, `depd`, `callsites`, `split2`, `concat-stream`, `readable-stream`, `through2` and `get-stream` give Node 26.15.0's output. Missing next: `http` and `tls`, `zlib`, `readline`, `crypto.subtle` and ciphers, and the speed of streams (about 4 ms a 64 KiB chunk through two sockets, 2 ms a Web Streams chunk). A built-in that loads after a program replaced a global it takes (`globalThis.Error = 5`, then `require('fs')`) breaks, where Node's primordials keep the originals.
+- `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop with its poll phase and a worker pool, `events` (with `events.on`), `path`, `Buffer`, `fs` (synchronous, callbacks on worker threads, promises and streams), `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`, `crypto` (hashes, HMAC, random values, key derivation, and `Transform` streams), `tty`, `child_process` (`spawn`, `fork` with a JSON channel, the synchronous and buffered forms), `stream` and `stream/promises`, Web Streams (`stream/web`, the globals, `stream/consumers`), `net` and `dns.lookup`, `http` (client, `Agent` and server), a non-blocking `process.stdin`, `URL`, `url` and `querystring`, `EventTarget`, `AbortController`, `DOMException`, `structuredClone`, and `Error.prepareStackTrace` with CallSites; `semver`, `minimist`, `marked`, `chalk`, `nanoid`, `uuid`, `depd`, `callsites`, `split2`, `concat-stream`, `readable-stream`, `through2` and `get-stream` give Node 26.15.0's output. Missing next: `tls` and `https`, `zlib`, `readline`, `crypto.subtle` and ciphers, and the speed of streams (about 4 ms a 64 KiB chunk through two sockets, 2 ms a Web Streams chunk). A built-in that loads after a program replaced a global it takes (`globalThis.Error = 5`, then `require('fs')`) breaks, where Node's primordials keep the originals.
 
 ## Roadmap
 

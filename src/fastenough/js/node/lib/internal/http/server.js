@@ -523,9 +523,9 @@ function socketData(state, chunk) {
         break;
       case 'body':
         if (parser.incoming.upgrade) {
-          parser.incoming.push(chunk.subarray(event[1], event[2]));
+          parser.incoming.push(event[1]);
         } else {
-          common.onBody(parser, socket, chunk, event[1], event[2]);
+          common.onBody(parser, socket, event[1]);
         }
         break;
       case 'trailers':
