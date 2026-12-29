@@ -1,0 +1,19 @@
+{
+  host: 'a',
+  'set-cookie': [ 'x=1', 'y=2' ],
+  cookie: 'a=1; b=2',
+  'x-y': '1, 2',
+  'content-length': '3',
+  accept: 'a, b'
+} [Object: null prototype] {
+  host: [ 'a', 'b' ],
+  'set-cookie': [ 'x=1', 'y=2' ],
+  cookie: [ 'a=1', 'b=2' ],
+  'x-y': [ '1', '2' ],
+  'content-length': [ '3', '4' ],
+  accept: [ 'a', 'b' ]
+}
+24 {} false
+{ t: '1, 2' } [Object: null prototype] { t: [ '1', '2' ] } [ 'T', '1', 't', '2' ]
+a, b null null 
+end body false
