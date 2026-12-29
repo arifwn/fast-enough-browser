@@ -484,7 +484,7 @@ class ChildProcess extends EventEmitter {
       } else {
         this._closesNeeded++;
         this.once('disconnect', () => this._maybeClose());
-        require('internal/child_process/ipc').setupParent(this, channel);
+        require('internal/child_process/ipc').setupParent(this, channel, nextTick);
       }
     }
     if (failed) {
@@ -764,8 +764,73 @@ ObjectDefineProperty(execFile, promisifyCustom, {
   configurable: true,
 });
 
-function fork() {
-  throw new codes.ERR_NOT_SUPPORTED_YET('child_process.fork()');
+// `process.execArgv` without what ran this program's own code.
+function inheritedExecArgv() {
+  const own = require('process').execArgv;
+  const out = [];
+  for (let i = 0; i < own.length; i++) {
+    const name = own[i].split('=')[0];
+    if (name === '-e' || name === '--eval' || name === '-p' || name === '--print' ||
+        name === '--input-type') {
+      if (name === own[i]) i++;
+    } else if (name !== '-i' && name !== '--interactive') {
+      out.push(own[i]);
+    }
+  }
+  return out;
+}
+
+// Another `fastenough.js` running `modulePath`, with an IPC channel.
+function fork(modulePath, args, options) {
+  if (typeof modulePath === 'object' && modulePath?.protocol === 'file:') {
+    modulePath = require('url').fileURLToPath(modulePath);
+  }
+  if (typeof modulePath !== 'string') {
+    throw new codes.ERR_INVALID_ARG_TYPE('modulePath', ['string', 'Buffer', 'URL'], modulePath);
+  }
+  validateNoNull(modulePath, 'modulePath');
+  if (args === undefined || args === null) {
+    args = [];
+  } else if (!ArrayIsArray(args)) {
+    if (typeof args !== 'object') throw new codes.ERR_INVALID_ARG_TYPE('args', 'Array', args);
+    options = args;
+    args = [];
+  }
+  if (options !== undefined && (options === null || typeof options !== 'object')) {
+    throw new codes.ERR_INVALID_ARG_TYPE('options', 'object', options);
+  }
+  options = { __proto__: null, ...options, shell: false };
+
+  const { serialization } = options;
+  if (serialization === 'advanced') {
+    throw new codes.ERR_NOT_SUPPORTED_YET("child_process.fork() with serialization 'advanced'");
+  }
+  if (serialization !== undefined && serialization !== 'json') {
+    throw new codes.ERR_INVALID_ARG_VALUE(
+      'options.serialization', serialization, "must be one of: undefined, 'json', 'advanced'"
+    );
+  }
+
+  const { execPath: ownExecPath } = require('process');
+  const execPath = options.execPath ?? ownExecPath;
+  validateString(execPath, 'options.execPath');
+  const argv = [...(options.execArgv ?? inheritedExecArgv()), modulePath, ...args];
+  // This interpreter needs telling to run JavaScript: unbuffered, so that
+  // output is seen as it is written, and without the working directory on
+  // Python's import path.
+  if (execPath === ownExecPath) argv.unshift('-u', '-P', '-m', 'fastenough.js');
+
+  let { stdio } = options;
+  if (typeof stdio === 'string') {
+    stdio = [...spawnStdio(stdio).map(() => stdio), 'ipc'];
+  } else if (!ArrayIsArray(stdio)) {
+    const item = options.silent ? 'pipe' : 'inherit';
+    stdio = [item, item, item, 'ipc'];
+  } else if (!stdio.includes('ipc')) {
+    throw new codes.ERR_CHILD_PROCESS_IPC_REQUIRED('options.stdio');
+  }
+  options.stdio = stdio;
+  return spawn(execPath, argv, options);
 }
 
 module.exports = {

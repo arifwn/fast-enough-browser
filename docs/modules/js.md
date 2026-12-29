@@ -663,6 +663,8 @@ Differences from Node 26.15.0:
 
 `fs` callback and `fs/promises` operations (`lib/internal/fs/utils.js`, `bindings/fs.py`) run their system calls on a lazy worker thread pool sized from `UV_THREADPOOL_SIZE` (default 4, clamped `1..1024`), reading large files in chunks on the worker and delivering callbacks and promise resolutions in the poll phase (`fs.exists`, `fs.read`, and `fs.write` callback wrappers in `lib/fs.js` still schedule via `setImmediate`).
 
+Pipes, FIFOs, sockets and terminals are read and written on the poll phase without blocking (`lib/internal/stream_base.js` over `bindings/stream_wrap.py`): a `Duplex` that watches its descriptor only while it wants data or has a write unfinished, gives chunks of at most 64 KiB, and has `ref()`, `unref()`, `bytesRead` and `bytesWritten`. `process.stdin` (when fd 0 is a pipe or a terminal), the pipes of `spawn` and the channel of `fork` use it, and a child's exit is a `pidfd` in the same poll (a waiting thread where there is none). What still blocks: `process.stdout` and `process.stderr` writes, `spawnSync` and the other `*Sync` calls, and a `process.stdin` that is a file, which is read as `fs` reads, on worker threads. A descriptor the program shares with others (fd 0, when it is not a terminal, which is opened again instead) is non-blocking only from the first read until the program ends.
+
 `setTimeout`, `setInterval`, `setImmediate`, their `clear*`, `Timeout` and `Immediate` objects, `timers` and `timers/promises` work, with Node's `TimeoutOverflowWarning`, `TimeoutNegativeWarning` and `TimeoutNaNWarning`. `queueMicrotask` checks its argument as Node does.
 
 ### `process`
@@ -671,10 +673,11 @@ Differences from Node 26.15.0:
 
 Differences from Node 26.15.0:
 
-- Sockets, filesystem watchers, and `net`/`dgram` handles are not implemented yet.
+- Filesystem watchers and `dgram` are not implemented yet.
 - No `rejectionHandled` event.
 - A `process.nextTick` costs about 0.2 ms on the reference engine.
-- `process.stdin` is a `Readable` that reads fd 0 on demand in `setImmediate` turns in blocking chunks (see `## js.node: streams`), without blocking a program that does not read it; `stdout` and `stderr` are `Writable`s whose writes happen synchronously and always return true.
+- `stdout` and `stderr` are `Writable`s whose writes happen synchronously and always return true. On a pipe their text is held in blocks until the program first reads or starts something that runs beside it (`process.stdin`, a child process); from then on each line is written as it is made, and text without a newline when input is next awaited. A program that only has timers shows piped output when the block fills or it ends.
+- There is no `readline`.
 - `versions` holds `node`, `unicode` and `fastenough`, `release` has only `name` and `lts`, `features` and `config` are minimal, and `process.title` does not rename the process.
 - `memoryUsage()` gives the peak resident size as `rss` (0 on Windows) and 0 for everything else.
 - Timers are kept by time of expiry, not in Node's lists per duration. A callback here takes longer than in V8, so which of a short timer and an immediate comes first can differ, as it can in Node under load.
@@ -756,17 +759,24 @@ Known differences from Node 26.15.0:
 
 ## js.node: child_process
 
-`require('child_process')` (`lib/child_process.js`, `bindings/child_process.py` over `subprocess`) provides the synchronous and buffered asynchronous process APIs, loaded lazily on first `require`:
+`require('child_process')` (`lib/child_process.js`, `bindings/child_process.py` over `subprocess`) provides the synchronous and asynchronous process APIs, loaded lazily on first `require`:
 
 - **Synchronous**: `spawnSync(command, args, options)`, `execSync(command, options)` and `execFileSync(file, args, options)` with `input`, `encoding`, `cwd` (resolved against `runtime.cwd`), `env` (defaulting to `runtime.env`), `timeout`, `maxBuffer` (default 1 MiB, `ENOBUFS` on `spawnSync`), `shell` (`boolean | string`), `stdio` (`'pipe' | 'ignore' | 'inherit'` or 3-element array, writing captured output to `runtime.stdout`/`runtime.stderr` when those streams have no file descriptor), and `killSignal`. Results carry `status`, `signal`, `stdout`, `stderr`, `pid`, `output` and `error`; `execSync`/`execFileSync` throw `Command failed: ...` with `status`, `signal`, `stdout`, `stderr`, `output` and `pid` (or the `spawnSync` `ENOENT`/`ETIMEDOUT`/`ENOBUFS` error).
-- **Buffered asynchronous**: `exec(command, options, callback)` and `execFile(file, args, options, callback)` wait for the subprocess on a worker thread and deliver `(error, stdout, stderr)` in the poll phase, with `util.promisify.custom` returning `{ stdout, stderr }` (and attaching `.child`). They return a `ChildProcess` (`EventEmitter` subclass) with `pid`, `exitCode`, `signalCode`, `killed`, `spawnfile`, `spawnargs`, `kill(signal)`, `ref()`, and `unref()`, emitting `'exit'`, `'close'` and `'error'`. `options.signal` kills the child on abort and gives the callback, then `'error'`, an `AbortError`, as Node does.
-- **Missing streaming APIs**: `spawn` and `fork` require streams and throw `ERR_NOT_SUPPORTED_YET` naming them (`child_process.spawn()`, `child_process.fork()`).
+- **`spawn(command, args, options)`** (over `subprocess.Popen`, started on the loop thread): a `ChildProcess` with `stdin`, `stdout`, `stderr` and `stdio` as streams over the descriptor stream above, and `'spawn'`, `'exit'` (code, signal), `'close'` (once the output streams have closed) and `'error'`. `stdio` takes `'pipe'`, `'overlapped'`, `'inherit'`, `'ignore'`, `'ipc'`, a descriptor, or a stream that has one (`process.stdout`, an open `fs` stream, another child's `stdout`), also past the third entry. Options: `cwd`, `env`, `argv0`, `shell`, `detached`, `uid`, `gid`, `timeout`, `killSignal`, `signal`, `serialization`; `windowsHide` is ignored. `kill`, `killed`, `pid`, `exitCode`, `signalCode`, `spawnfile`, `spawnargs`, `connected`, `ref` and `unref` are Node's. A missing command or directory is an `'error'` (`spawn x ENOENT`); other failures to start are thrown.
+- **`exec` and `execFile`** are written over `spawn`, so their child has streams, and give `(error, stdout, stderr)` when it closes, with `util.promisify.custom` returning `{ stdout, stderr }` (and attaching `.child`), `timeout`, `maxBuffer` and `signal`.
+- **`fork(modulePath, args, options)`** runs `python -u -P -m fastenough.js [execArgv] modulePath args` (or `options.execPath`, without the Python options) with an IPC channel: a socket pair whose number the child gets in `NODE_CHANNEL_FD`, carrying Node's `json` serialization, one value a line, so either end can also be Node. `child.send`, `'message'`, `disconnect`, `'disconnect'`, `connected` and `channel`; in the child `process.send`, `'message'`, `process.disconnect`, `process.connected` and `process.channel`. As in Node the child waits for the channel only while something listens for `'message'` or `'disconnect'`. `silent`, `execArgv` and `stdio` are Node's. `spawn` with `'ipc'` in `stdio` gets the same channel.
 
 Known differences from Node 26.15.0:
 
-- `spawn` and `fork` are not implemented (`ERR_NOT_SUPPORTED_YET`), and `ChildProcess` has no `stdin`/`stdout`/`stderr` stream properties or IPC `send()`/`disconnect()`/`channel`.
-- `spawnSync`, `exec`, and `execFile` do not support `uid`, `gid`, `argv0`, `windowsHide`, `windowsVerbatimArguments`, `serialization`, or custom extra file descriptors beyond `stdio[0..2]`.
-- `exec` and `execFile` do not emit `'spawn'`, and `execFile` errors on `maxBuffer` use `RangeError [ERR_CHILD_PROCESS_STDIO_MAXBUFFER]` without killing descendant processes in a process group.
+- `process.execPath` is the Python interpreter, so `spawn(process.execPath, ['script.js'])` runs Python, not JavaScript; use `fork`, whose `spawnargs` include `-u -P -m fastenough.js`.
+- Passing handles is not supported (`send(message, socket)` throws `ERR_INVALID_HANDLE_TYPE`), nor is `serialization: 'advanced'` (`ERR_NOT_SUPPORTED_YET`).
+- `'close'` is emitted for a child the parent disconnected from; Node 26.15.0 never emits it there.
+- `disconnect` writes what was already sent before closing the channel; Node can drop it.
+- The child streams are not `net.Socket`s: no socket methods, `constructor.name` is `Stream`, and `pause()` stops reading at once where Node reads on until its buffer is full.
+- A child's first three pipes are pipes, not socket pairs as Node's are; those past them are socket pairs.
+- `spawnSync`, `execSync` and `execFileSync` take `stdio` only for `0..2` without descriptor numbers, and not `uid`, `gid` or `argv0`.
+- `windowsVerbatimArguments` is ignored, a `ChildProcess` made with `new` cannot spawn, and an object in `stdio` is shown as `[object Object]` in the error.
+- Windows is untried: its pipes cannot be watched by `selectors`.
 
 ## js.node: streams
 
@@ -775,7 +785,7 @@ Known differences from Node 26.15.0:
 - **Core stream classes** (`lib/stream.js`, `lib/internal/streams/`): `Stream` (legacy base with `pipe`), `Readable` (flowing and paused modes, `read`, `push`, `unshift`, `setEncoding` over `StringDecoder`, `pause`/`resume`, `pipe`/`unpipe` with backpressure and `drain`, `highWaterMark` in bytes (default 64 KiB) and objects (default 16), `objectMode`, `destroy`/`_construct`, `wrap`, `iterator`/`[Symbol.asyncIterator]`, `Readable.from`, and `map`/`filter`/`forEach`/`toArray`/`take`/`drop`/`reduce`), `Writable` (`write` with callbacks, `cork`/`uncork`, `end`, `_writev`, `_final`, `drain`, `prefinish`/`finish`, `close`, `writableNeedDrain` and the other state getters, `destroy`), `Duplex` (`allowHalfOpen`, `readableObjectMode`/`writableObjectMode`, `Duplex.from`), `Transform` (`_transform`, `_flush`, readable-side backpressure), `PassThrough`, and the simplified constructor options (`read`, `write`, `writev`, `final`, `destroy`, `transform`, `flush`, `construct`, `signal`).
 - **Composition, lifecycle and helpers**: `pipeline` (including async generator functions and consumer functions), `finished`, `stream/promises` (`pipeline`, `finished`), `addAbortSignal`, `compose` (and `Readable.prototype.compose`), `destroy`, `isReadable`, `isWritable`, `isDestroyed`, `isErrored`, `isDisturbed`, and `getDefaultHighWaterMark` / `setDefaultHighWaterMark`, with Node's stream error codes and messages (`ERR_STREAM_PUSH_AFTER_EOF`, `ERR_STREAM_WRITE_AFTER_END`, `ERR_STREAM_DESTROYED`, `ERR_STREAM_NULL_VALUES`, `ERR_MULTIPLE_CALLBACK`, `ERR_METHOD_NOT_IMPLEMENTED`, `ERR_STREAM_PREMATURE_CLOSE`, `ERR_STREAM_UNSHIFT_AFTER_END_EVENT`, `ERR_STREAM_CANNOT_PIPE`, `ERR_STREAM_WRAP`, `ERR_MISSING_ARGS`, `ERR_ABORTED`, and `ERR_INVALID_ARG_TYPE`).
 - **`fs` streams** (`lib/internal/fs/streams.js`, exported lazily from `lib/fs.js`): `fs.createReadStream`, `fs.createWriteStream`, `fs.ReadStream`, and `fs.WriteStream` with `start`, `end`, `highWaterMark`, `encoding`, `flags`, `fd`, `autoClose`, `emitClose`, `open`, `ready`, `close`, `bytesRead`, and `bytesWritten` over the `fs` callback API.
-- **Stdio and `tty` streams** (`lib/internal/process/main.js`, `lib/tty.js`): `process.stdout` and `process.stderr` are `Writable`s (and `tty.WriteStream` subclasses `Writable` when the fd is a TTY) whose writes execute synchronously and always return `true`; `process.stdin` and `tty.ReadStream` are `Readable`s that read fd 0 on demand inside `setImmediate` turns through a dedicated hook (`readStdinChunk` / `readTtyFd`) so non-blocking I/O can replace it once the loop's I/O phase lands. Programs that do not read `process.stdin` never block on it.
+- **Stdio and `tty` streams** (`lib/internal/process/main.js`, `lib/tty.js`): `process.stdout` and `process.stderr` are `Writable`s (and `tty.WriteStream` subclasses `Writable` when the fd is a TTY) whose writes execute synchronously and always return `true`; `process.stdin` is the non-blocking descriptor stream of `## js.node: runtime, console and process` when fd 0 is a pipe or a terminal (then a `tty.ReadStream`, with `isRaw` and `setRawMode`), an `fs.ReadStream` for a file or `/dev/null`, and is made, and fd 0 touched, only when a program uses it.
 - **Crypto streams** (`lib/internal/crypto/hash.js`): `Hash` and `Hmac` extend `Transform` (`write`, `end`, `read`, `pipe`, `copy`) without changing `update` and `digest`.
 
 How it is built and measured on CPython 3.15.2:
@@ -791,7 +801,7 @@ Known differences from Node 26.15.0:
 - **Iteration helpers**: `Readable.prototype.map` and `filter` execute sequentially without a `concurrency` pool and do not pass `options.signal` to `for await`.
 - **`Duplex.from`**: supports streams, `{ readable, writable }`, `Iterable`/`AsyncIterable`, strings, and `Uint8Array`; passing a function returns a basic `Duplex` rather than full Node function-to-duplex bridging.
 - **`AbortSignal` validation**: as in Node, any object with an `aborted` property is accepted as a signal (`lib/internal/validators.js`, shared with `events`).
-- **`fs`, `stdio` and `tty` I/O**: `fs.ReadStream` and `fs.WriteStream` run over the `fs` callback API, whose work runs on the loop's worker threads. `process.stdin` and `tty.ReadStream` read fd 0 in blocking chunks inside `setImmediate` turns (the poll phase does not read standard input yet), and `tty.WriteStream`/`ReadStream` extend `Writable`/`Readable` instead of `net.Socket`/`Duplex` (so socket methods and `SIGWINCH` `resize` events are omitted). `process.stdout.end()` and `process.stderr.end()` finish instead of throwing `ERR_STDOUT_CLOSE`.
+- **`fs`, `stdio` and `tty` I/O**: `fs.ReadStream` and `fs.WriteStream` run over the `fs` callback API, whose work runs on the loop's worker threads. `process.stdin` and `tty.ReadStream` are `Duplex` streams that cannot be written, not `net.Socket`s (their `constructor.name` is `ReadStream` or `Stream`), and `tty.WriteStream` extends `Writable` (so socket methods and `SIGWINCH` `resize` events are omitted). A `pause()` of `process.stdin` inside `'data'` reads on, as Node does. `process.stdout.end()` and `process.stderr.end()` finish instead of throwing `ERR_STDOUT_CLOSE`.
 
 ## js.node: URL, events, abort and structuredClone
 

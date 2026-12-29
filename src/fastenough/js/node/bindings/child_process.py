@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import errno as errno_mod
 import itertools
 import os
@@ -32,8 +33,9 @@ class _Child:
         self.on_exit = on_exit
         self.watch: Any = None  # an IoHandle of a pidfd, or a JobHandle
         self.pidfd = -1
-        #: Inherited streams that are not descriptors: pipe: (stream, watch).
-        self.forwards: dict[int, tuple[Any, Any]] = {}
+        #: Inherited streams that are not descriptors: pipe: (stream, watch,
+        #: decoder).
+        self.forwards: dict[int, tuple[Any, Any, Any]] = {}
 
     def close_watch(self) -> None:
         if self.pidfd >= 0:
@@ -566,7 +568,7 @@ def create(runtime: Runtime) -> js.Object:
     def forward(child: _Child) -> None:
         """Write what an inherited stream without a descriptor was sent."""
         for fd, entry in list(child.forwards.items()):
-            stream, watch = entry
+            stream, watch, decoder = entry
             while True:
                 try:
                     data = os.read(fd, 65536)
@@ -574,12 +576,16 @@ def create(runtime: Runtime) -> js.Object:
                     break
                 except OSError:
                     data = b""
+                # A character may arrive in two pieces.
+                text = decoder.decode(data, final=not data)
+                if text:
+                    stream.write(text)
+                    stream.flush()
                 if not data:
                     del child.forwards[fd]
                     watch.close()
                     os.close(fd)
                     break
-                _write_inherited(stream, data)
 
     def exited(handle: int, returncode: int) -> None:
         child = children.pop(handle)
@@ -627,6 +633,9 @@ def create(runtime: Runtime) -> js.Object:
         write_at_once(runtime)
         argv = _extract_str_list(raw_argv)
         env = _extract_env(runtime, raw_env)
+        # A channel this process was given and has not taken up yet.
+        if not isinstance(raw_env, js.Object):
+            env.pop("NODE_CHANNEL_FD", None)
         work_cwd = (
             os.path.join(runtime.cwd, str(cwd)) if isinstance(cwd, str) else runtime.cwd
         )
@@ -688,7 +697,7 @@ def create(runtime: Runtime) -> js.Object:
                 user=int(uid) if isinstance(uid, float) else None,
                 group=int(gid) if isinstance(gid, float) else None,
             )
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
             number = getattr(error, "errno", None) or errno_mod.EINVAL
             result.set("errno", float(-number))
             result.set("code", errno_mod.errorcode.get(number, "UNKNOWN"))
@@ -712,7 +721,8 @@ def create(runtime: Runtime) -> js.Object:
             watch = loop.add_io(
                 fd, selectors.EVENT_READ, lambda _m, c=child: forward(c)
             )
-            child.forwards[fd] = (stream, watch)
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            child.forwards[fd] = (stream, watch, decoder)
         watch_exit(handle, child)
         result.set("handle", float(handle))
         result.set("pid", float(proc.pid))

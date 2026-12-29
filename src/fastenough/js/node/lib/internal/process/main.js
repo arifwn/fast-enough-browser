@@ -65,7 +65,10 @@ EventEmitter.call(self);
 function env() {
   const target = {};
   const keys = binding.envKeys;
-  for (let i = 0; i < keys.length; i++) target[keys[i]] = binding.env(keys[i]);
+  for (let i = 0; i < keys.length; i++) {
+    const value = binding.env(keys[i]);
+    if (value !== undefined) target[keys[i]] = value;
+  }
   const put = (key, value) => {
     if (typeof key === 'symbol' || typeof value === 'symbol') {
       throw new TypeError('Cannot convert a Symbol value to a string');
@@ -355,6 +358,14 @@ defineProperties(self, {
 const versions = { node: binding.nodeVersion, unicode: '17.0' };
 if (binding.fastenoughVersion) versions.fastenough = binding.fastenoughVersion;
 
+// The IPC channel of `fork` (js-node-pipes). The variables that name it are
+// for this process only, so they leave the environment before `env` is made.
+const channelFd = binding.env('NODE_CHANNEL_FD');
+if (channelFd !== undefined) {
+  binding.deleteEnv('NODE_CHANNEL_FD');
+  binding.deleteEnv('NODE_CHANNEL_SERIALIZATION_MODE');
+}
+
 const fields = {
   version: `v${binding.nodeVersion}`,
   versions: freeze(versions),
@@ -424,5 +435,9 @@ binding.setHooks({
   unhandledRejection: (reason, promise) =>
     self.emit('unhandledRejection', reason, promise),
 });
+
+if (channelFd !== undefined) {
+  require('internal/child_process/ipc').setupChild(self, +channelFd, nextTick);
+}
 
 module.exports = self;
