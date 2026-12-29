@@ -1,0 +1,268 @@
+{
+  "spawnSyncEcho": {
+    "status": 0,
+    "signal": null,
+    "pidOk": true,
+    "stdout": "hello world\n",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": null
+  },
+  "spawnSyncExitCode": {
+    "status": 7,
+    "signal": null,
+    "pidOk": true,
+    "stdout": "",
+    "stderr": "err\n",
+    "outputIsNull": false,
+    "error": null
+  },
+  "spawnSyncSignal": {
+    "status": null,
+    "signal": "SIGTERM",
+    "pidOk": true,
+    "stdout": "",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": null
+  },
+  "spawnSyncInput": {
+    "status": 0,
+    "signal": null,
+    "pidOk": true,
+    "stdout": "from-input\n",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": null
+  },
+  "spawnSyncTimeout": {
+    "status": null,
+    "signal": "SIGTERM",
+    "pidOk": true,
+    "stdout": "",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": {
+      "name": "Error",
+      "message": "spawnSync /bin/sh ETIMEDOUT",
+      "code": "ETIMEDOUT",
+      "errno": -110,
+      "syscall": "spawnSync /bin/sh",
+      "path": "/bin/sh",
+      "spawnargs": [
+        "-c",
+        "sleep 2"
+      ]
+    }
+  },
+  "spawnSyncTimeoutKill": {
+    "status": null,
+    "signal": "SIGKILL",
+    "pidOk": true,
+    "stdout": "",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": {
+      "name": "Error",
+      "message": "spawnSync /bin/sh ETIMEDOUT",
+      "code": "ETIMEDOUT",
+      "errno": -110,
+      "syscall": "spawnSync /bin/sh",
+      "path": "/bin/sh",
+      "spawnargs": [
+        "-c",
+        "sleep 2"
+      ]
+    }
+  },
+  "spawnSyncMaxBuffer": {
+    "status": null,
+    "signal": "SIGTERM",
+    "pidOk": true,
+    "stdout": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": {
+      "name": "Error",
+      "message": "spawnSync /bin/sh ENOBUFS",
+      "code": "ENOBUFS",
+      "errno": -105,
+      "syscall": "spawnSync /bin/sh",
+      "path": "/bin/sh",
+      "spawnargs": [
+        "-c",
+        "printf \"%0100d\" 0; sleep 2"
+      ]
+    }
+  },
+  "spawnSyncMissing": {
+    "status": null,
+    "signal": null,
+    "pidOk": true,
+    "outputIsNull": true,
+    "error": {
+      "name": "Error",
+      "message": "spawnSync /nonexistent_fastenough_cmd_x ENOENT",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "spawnSync /nonexistent_fastenough_cmd_x",
+      "path": "/nonexistent_fastenough_cmd_x",
+      "spawnargs": [
+        "a",
+        "b"
+      ]
+    }
+  },
+  "spawnSyncShell": {
+    "status": 0,
+    "signal": null,
+    "pidOk": true,
+    "stdout": "bar-val\n",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": null
+  },
+  "spawnSyncCwd": {
+    "status": 0,
+    "signal": null,
+    "pidOk": true,
+    "stdout": "/mnt/hdd1/tmp/agy/cp-oracle-WQftmh\n",
+    "stderr": "",
+    "outputIsNull": false,
+    "error": null
+  },
+  "spawnSyncIgnore": {
+    "status": 0,
+    "signal": null,
+    "pidOk": true,
+    "stdout": null,
+    "stderr": null,
+    "outputIsNull": false,
+    "error": null
+  },
+  "execSyncOk": "sync-ok\n",
+  "execSyncExit": {
+    "name": "Error",
+    "message": "Command failed: exit 4",
+    "status": 4,
+    "signal": null,
+    "stdout": "",
+    "stderr": ""
+  },
+  "execFileSyncExit": {
+    "name": "Error",
+    "message": "Command failed: /bin/sh -c printf \"bad\" >&2; exit 3\nbad",
+    "status": 3,
+    "signal": null,
+    "stdout": "",
+    "stderr": "bad"
+  },
+  "execFileSyncMissing": {
+    "name": "Error",
+    "message": "spawnSync /nonexistent_fastenough_cmd_x ENOENT",
+    "status": null,
+    "signal": null,
+    "code": "ENOENT",
+    "errno": -2,
+    "syscall": "spawnSync /nonexistent_fastenough_cmd_x",
+    "path": "/nonexistent_fastenough_cmd_x",
+    "spawnargs": [
+      "a"
+    ]
+  },
+  "execFileSyncTimeout": {
+    "name": "Error",
+    "message": "spawnSync /bin/sh ETIMEDOUT",
+    "status": null,
+    "signal": "SIGTERM",
+    "code": "ETIMEDOUT",
+    "errno": -110,
+    "syscall": "spawnSync /bin/sh",
+    "path": "/bin/sh",
+    "spawnargs": [
+      "-c",
+      "sleep 2"
+    ],
+    "stdout": "",
+    "stderr": ""
+  },
+  "execFileSyncMaxBuffer": {
+    "name": "Error",
+    "message": "spawnSync /bin/sh ENOBUFS",
+    "status": null,
+    "signal": "SIGTERM",
+    "code": "ENOBUFS",
+    "errno": -105,
+    "syscall": "spawnSync /bin/sh",
+    "path": "/bin/sh",
+    "spawnargs": [
+      "-c",
+      "printf \"%0100d\" 0; sleep 2"
+    ],
+    "stdout": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "stderr": ""
+  },
+  "execAsyncOk": {
+    "err": null,
+    "stdout": "async-out\n",
+    "stderr": "async-err\n"
+  },
+  "execAsyncExit": {
+    "err": {
+      "name": "Error",
+      "message": "Command failed: exit 5\n",
+      "code": 5,
+      "killed": false,
+      "signal": null,
+      "cmd": "exit 5",
+      "timedOut": false
+    },
+    "stdout": "",
+    "stderr": ""
+  },
+  "execFileAsyncMissing": {
+    "err": {
+      "name": "Error",
+      "message": "spawn /nonexistent_fastenough_cmd_x ENOENT",
+      "code": "ENOENT",
+      "errno": -2,
+      "syscall": "spawn /nonexistent_fastenough_cmd_x",
+      "path": "/nonexistent_fastenough_cmd_x",
+      "spawnargs": [
+        "a"
+      ],
+      "cmd": "/nonexistent_fastenough_cmd_x a",
+      "timedOut": false
+    },
+    "stdout": "",
+    "stderr": ""
+  },
+  "execFileAsyncTimeout": {
+    "err": {
+      "name": "Error",
+      "message": "Command failed: /bin/sh -c sleep 2\n",
+      "code": null,
+      "killed": true,
+      "signal": "SIGTERM",
+      "cmd": "/bin/sh -c sleep 2",
+      "timedOut": true
+    },
+    "stdout": "",
+    "stderr": ""
+  },
+  "execFileAsyncMaxBuffer": {
+    "err": {
+      "name": "RangeError",
+      "message": "stdout maxBuffer length exceeded",
+      "code": "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+      "cmd": "/bin/sh -c printf \"%0100d\" 0; sleep 2",
+      "timedOut": false
+    },
+    "stdout": "0000000000000000000000000000000000000000",
+    "stderr": ""
+  },
+  "promisifyExecOk": {
+    "stdout": "prom-ok\n",
+    "stderr": "prom-err\n"
+  }
+}
