@@ -786,7 +786,6 @@ How it is built and measured on CPython 3.15.2:
 
 Known differences from Node 26.15.0:
 
-- **`stream/web`, `stream/consumers` and Web Streams bridges**: `Readable.fromWeb`, `Readable.toWeb`, `Writable.fromWeb`, `Writable.toWeb`, `Duplex.fromWeb`, `Duplex.toWeb`, `stream/web`, and `stream/consumers` are out of scope and omitted.
 - **Omitted stream helpers and methods**: `duplexPair`, `Writable.prototype.destroySoon`, `Readable.prototype.flatMap`, `every`, `some`, and `find`, and `[Symbol.dispose]` / `[Symbol.asyncDispose]` (not yet on `Symbol` in the engine) are omitted, as are `async_hooks` and domain integration.
 - **Iteration helpers**: `Readable.prototype.map` and `filter` execute sequentially without a `concurrency` pool and do not pass `options.signal` to `for await`.
 - **`Duplex.from`**: supports streams, `{ readable, writable }`, `Iterable`/`AsyncIterable`, strings, and `Uint8Array`; passing a function returns a basic `Duplex` rather than full Node function-to-duplex bridging.
@@ -838,6 +837,26 @@ Known differences from Node 26.15.0:
 - **`resetAndDestroy`** of a Unix socket just closes it; Node throws `ERR_INVALID_HANDLE_TYPE`.
 - **Order of events**: a socket's `'close'` runs as an immediate, not in libuv's close phase, so it can come in another order relative to immediates set in the same turn. Nothing here has `async_hooks` or diagnostics channels.
 - **Platforms**: tested on Linux only.
+
+## js.node: Web Streams
+
+The WHATWG Streams Standard, all in JS (`lib/internal/webstreams/`, written from the standard's abstract operations), with Node 26.15.0's errors and `inspect` output:
+
+- **Globals and `stream/web`** (the same objects, made on first use): `ReadableStream` with default and byte controllers, both readers, `ReadableStreamBYOBRequest`, `tee` (byte streams too), `values` and async iteration, `ReadableStream.from`, `pipeTo`, `pipeThrough`; `WritableStream`, its writer and controller; `TransformStream` with `transform`, `flush` and `cancel`; `ByteLengthQueuingStrategy`, `CountQueuingStrategy`; `TextEncoderStream`, `TextDecoderStream`. `stream/web` also has Node's `ReadableStreamTee`.
+- **`stream/consumers`**: `arrayBuffer`, `bytes`, `buffer`, `json` and `text`, over any iterable or async iterable.
+- **Bridges** (`lib/internal/webstreams/adapters.js`, loaded when first called): `Readable.fromWeb`/`toWeb` (with `type: 'bytes'`), `Writable.fromWeb`/`toWeb`, `Duplex.fromWeb`/`toWeb`, with backpressure both ways. `Readable.from` takes a `ReadableStream`, which is async iterable.
+- Nothing recurses with the data: 1,000 chained transforms and 100,000 queued chunks work. A chunk through an async iterator costs 1.6 to 2 ms on CPython 3.15.2 (100,000 chunks: over 3 minutes).
+
+Tests: `tests/js/node/webstreams/`, against tables Node printed (`data/generate.sh`) and the Web Platform Tests of `streams/` at `db49fbe8` (`tests/data/js-node/webstreams/`): 1,155 of 1,172 subtests in 65 files pass. The 17 in `expected_failures.txt` are Node's lack of the tentative `type: 'owning'` (10), no WebAssembly to make a buffer that cannot be transferred (4), `ReadableStream.from` taking a string as Node does (1), and a signal checked by duck typing as Node does (2). Three files are skipped: two need forced garbage collection, one `MessageChannel`.
+
+Known differences from Node 26.15.0:
+
+- **Missing**: `CompressionStream` and `DecompressionStream` (no `zlib`), `stream/consumers.blob` (no `Blob`; it rejects with `ERR_NOT_SUPPORTED_YET`), and moving a stream with `structuredClone`'s `transfer`.
+- **Node stream helpers**: `finished`, `pipeline`, `addAbortSignal` and the `isReadable` family take Node streams only, not Web streams.
+- **`pipeTo`**: each write starts in a microtask after its read, so that a long chain does not overflow. Whether a `pull` or the write of the chunk before it comes first can differ.
+- **Pooled `Buffer`s**: a `Buffer` that may come from the pool (a view under 32 KiB of a 64 KiB buffer) given to a byte stream is copied, so it is not detached. Node throws `TypeError`.
+- **Errors**: a `start`, `write` or other method that is not a function throws `ERR_INVALID_ARG_TYPE` where Node's `start: 1` throws a plain `TypeError`. The `constructor` of the coded errors thrown here is `TypeError` or `RangeError`, as in Node; other `js.node` errors have a subclass there.
+- **`inspect`**: at depths other than the default, how far the fields of a stream are shown can differ by one level.
 
 ## Current state
 

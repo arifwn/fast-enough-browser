@@ -305,4 +305,13 @@ function duplexify({ readable, writable }) {
   return d;
 }
 
+// js-node-webstreams.
+// The bridges to Web Streams, which are loaded when one is first called.
+Duplex.fromWeb = function (pair, options) {
+  return require('internal/webstreams/adapters').fromStreamPair(pair, options);
+};
+Duplex.toWeb = function (duplex, options) {
+  return require('internal/webstreams/adapters').toStreamPair(duplex, options);
+};
+
 module.exports = Duplex;

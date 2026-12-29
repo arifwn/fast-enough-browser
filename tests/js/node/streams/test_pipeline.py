@@ -49,8 +49,8 @@ def test_stream_promises_aliases() -> None:
           stream.promises === promises,
           typeof promises.pipeline === 'function',
           typeof promises.finished === 'function',
-          stream.Readable.fromWeb === undefined,
-          stream.Readable.toWeb === undefined,
+          typeof stream.Readable.fromWeb === 'function',
+          typeof stream.Readable.toWeb === 'function',
         ]));
         """,
         url="[eval]",

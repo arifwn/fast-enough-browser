@@ -777,4 +777,13 @@ ObjectDefineProperties(Writable.prototype, {
 
 Writable.WritableState = WritableState;
 
+// js-node-webstreams.
+// The bridges to Web Streams, which are loaded when one is first called.
+Writable.fromWeb = function (writableStream, options) {
+  return require('internal/webstreams/adapters').fromWritableStream(writableStream, options);
+};
+Writable.toWeb = function (streamWritable) {
+  return require('internal/webstreams/adapters').toWritableStream(streamWritable);
+};
+
 module.exports = Writable;

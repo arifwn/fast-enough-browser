@@ -279,4 +279,14 @@ E('ERR_SERVER_ALREADY_LISTEN',
   'Listen method has been called more than once without closing.');
 E('ERR_SERVER_NOT_RUNNING', 'Server is not running.');
 
+// js-node-webstreams.
+E('ERR_INVALID_STATE', 'Invalid state: %s', TypeError);
+E('ERR_MISSING_OPTION', '%s is required', TypeError);
+// Node also throws this one as a RangeError.
+codes.ERR_INVALID_ARG_VALUE.RangeError = makeNodeErrorWithCode(
+  RangeError, 'ERR_INVALID_ARG_VALUE',
+  (name, shown) =>
+    `The ${name.includes('.') ? 'property' : 'argument'} '${name}' is invalid. ` +
+    `Received ${shown}`);
+
 module.exports = { codes, E, describeReceived };
