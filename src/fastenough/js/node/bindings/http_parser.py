@@ -162,6 +162,12 @@ class Parser:
                     break
                 # A line.
                 partial = self._partial
+                if state == _START and not partial:
+                    # Empty lines before a message, also cut or without a LF.
+                    while position < size and data[position] in b"\r\n":
+                        position += 1
+                    if position == size:
+                        break
                 line_start = position - len(partial)
                 newline = data.find(b"\n", position)
                 if newline < 0:
@@ -220,19 +226,10 @@ class Parser:
     def _line(self, line: bytes, events: list[tuple[Any, ...]]) -> None:
         state = self._state
         if state == _START:
-            if line in (b"\r\n", b"\n"):
-                return
-            stripped = 0
-            while line[stripped] in b"\r\n":
-                stripped += 1
-            try:
-                if self.response:
-                    self._status_line(line[stripped:])
-                else:
-                    self._request_line(line[stripped:])
-            except _Error as error:
-                error.at += stripped
-                raise
+            if self.response:
+                self._status_line(line)
+            else:
+                self._request_line(line)
         elif state == _HEADER:
             if line == b"\r\n":
                 self._headers_done(len(line), events)
@@ -272,6 +269,8 @@ class Parser:
                 if word and word.decode("latin-1") not in _METHOD_PREFIXES:
                     self._method_of(bytes(head))
         if state == _CHUNK_SIZE:
+            if not _HEX.match(partial).end():
+                self._chunk_size(bytes(partial))
             carriage = partial.find(b"\r", start)
             if carriage >= 0 and carriage != len(partial) - 1:
                 self._chunk_size(bytes(partial))
@@ -558,9 +557,10 @@ class Parser:
         while start < size and line[start] in b" \t":
             start += 1
         lower = name.lower()
-        if lower == "content-length" and self._state == _HEADER:
+        if lower == "content-length":
             self._check_framing_name(lower, colon)
-            self._check_length(line, start)
+            if self._state == _HEADER:
+                self._check_length(line, start)
         bad = _BAD_VALUE.search(line, start)
         end = size - 2
         if bad is None or bad.start() != end or line[end:] != b"\r\n":
@@ -590,6 +590,16 @@ class Parser:
         self._raw.append(text)
         if self._state == _HEADER:
             self._framing(lower, text, start)
+        elif lower in ("connection", "proxy-connection") and "close" in (
+            part.strip(" \t").lower() for part in text.split(",")
+        ):
+            self._keep_alive = False  # also as a trailer
+        elif lower == "transfer-encoding" and not self.response:
+            raise _Error(
+                "INVALID_TRANSFER_ENCODING",
+                "Invalid `Transfer-Encoding` header value",
+                start + 1,
+            )
 
     def _check_framing_name(self, lower: str, colon: int) -> None:
         if lower == "content-length":
@@ -648,7 +658,8 @@ class Parser:
                 raise _Error(
                     "INVALID_TRANSFER_ENCODING", "Empty Transfer-Encoding", start + 2
                 )
-            seen = self._chunked
+            # In a response each such header starts over.
+            seen = self._chunked = self._chunked and not self.response
             passed = 0  # the length of the parts before this one
             for part in text.split(","):
                 if seen:
@@ -713,7 +724,10 @@ class Parser:
         )
         self._raw = []
         self._counted = 0
-        if bodyless or (self._upgrade and response):
+        if bodyless or (
+            # What follows a CONNECT is the tunnel, whatever the headers say.
+            self._upgrade and (response or connect or self._unknown_encoding())
+        ):
             self._complete(events)
         elif self._chunked:
             self._state = _CHUNK_SIZE
@@ -735,6 +749,9 @@ class Parser:
             self._state = _UNTIL_EOF
         else:
             self._complete(events)
+
+    def _unknown_encoding(self) -> bool:
+        return bool(self._encoding) and not self._chunked
 
     def _complete(self, events: list[tuple[Any, ...]]) -> None:
         events.append(("complete",))

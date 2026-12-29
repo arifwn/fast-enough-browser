@@ -127,3 +127,47 @@ def test_a_line_that_never_ends_is_bounded(start: bytes, piece: bytes) -> None:
         fed += 100
         assert fed < 100_000
     assert events[0][1] in ("HPE_HEADER_OVERFLOW", "HPE_CHUNK_EXTENSIONS_OVERFLOW")
+
+
+@pytest.mark.parametrize("before", [b"\r\r", b"\r\n\r", b"\n\r\r\n", b"\r" * 50])
+def test_blank_bytes_before_a_request_may_come_one_at_a_time(before: bytes) -> None:
+    data = before + b"GET / HTTP/1.1\r\n\r\n"
+    parser = Parser(False)
+    events = [e for i in range(len(data)) for e in parser.execute(data[i : i + 1])]
+    assert [e[0] for e in events] == ["headers", "complete"]
+    assert [e[0] for e in Parser(False).execute(data)] == ["headers", "complete"]
+
+
+def test_a_connect_has_no_body_whatever_its_headers_say() -> None:
+    for header in (b"Content-Length: 5", b"Transfer-Encoding: chunked"):
+        head = b"CONNECT h:1 HTTP/1.1\r\n" + header + b"\r\n\r\n"
+        events = Parser(False).execute(head + b"raw")
+        assert [e[0] for e in events] == ["headers", "complete", "upgrade"]
+        assert events[-1][1] == len(head)
+
+
+def test_a_response_with_two_chunked_headers_is_chunked() -> None:
+    chunked = b"Transfer-Encoding: chunked\r\n"
+    data = b"HTTP/1.1 200 OK\r\n" + 2 * chunked + b"\r\n2\r\nhi\r\n0\r\n\r\n"
+    assert [e[0] for e in Parser(True).execute(data)] == [
+        "headers",
+        "body",
+        "complete",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("trailer", "code"),
+    [
+        (b"Content-Length: 5", "HPE_INVALID_CONTENT_LENGTH"),
+        (b"Transfer-Encoding: chunked", "HPE_INVALID_TRANSFER_ENCODING"),
+        (b"Connection: close", "HPE_CLOSED_CONNECTION"),
+    ],
+)
+def test_framing_headers_in_trailers(trailer: bytes, code: str) -> None:
+    data = (
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n"
+        + trailer
+        + b"\r\n\r\nGET / HTTP/1.1\r\n\r\n"
+    )
+    assert Parser(False).execute(data)[-1][:2] == ("error", code)
