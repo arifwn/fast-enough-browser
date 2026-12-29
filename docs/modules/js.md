@@ -725,7 +725,7 @@ Known differences from Node 26.15.0:
 
 - `tty.isatty(fd)` checks `runtime.stdin`/`stdout`/`stderr` for fds `0`..`2` and `os.isatty` for higher fds, returning `false` without throwing for non-integer, negative, out-of-range or closed fds.
 - `tty.WriteStream(fd)` validates the fd (`ERR_INVALID_FD`, `ERR_TTY_INIT_FAILED`) and provides `isTTY` (`true`), `columns`, `rows`, `_refreshSize()`, `getWindowSize()`, `getColorDepth(env)` and `hasColors(count, env)` following Node's `FORCE_COLOR` (including the one-time `NO_COLOR`/`NODE_DISABLE_COLORS` warning), `NO_COLOR`, `NODE_DISABLE_COLORS`, `TERM === 'dumb'`, `TMUX`, `TF_BUILD`+`AGENT_NAME`, `CI` variables, `TEAMCITY_VERSION`, `TERM_PROGRAM`, `COLORTERM` and `TERM` rules, `clearLine(dir, cb)`, `clearScreenDown(cb)`, `cursorTo(x, y, cb)`, `moveCursor(dx, dy, cb)`, `write` and `end`.
-- `tty.ReadStream(fd)` validates the fd and provides `isTTY`, `isRaw`, `rawMode` and `setRawMode(mode)` (`true`, `false`, `'raw'`, `'io'`) via `termios` and `tty.setraw`, saving the original terminal attributes and restoring them on `process` `'exit'` and `atexit`.
+- `tty.ReadStream(fd)` validates the fd and provides `isTTY`, `isRaw`, `rawMode` and `setRawMode(mode)` (`true`, `false`, `'raw'`, `'io'`) via `termios` (libuv's raw mode, which keeps output processing; SIGTERM gives the terminal back, SIGHUP does not), saving the original terminal attributes and restoring them on `process` `'exit'` and `atexit`.
 - `process.stdout`, `process.stderr` and `process.stdin` (`lib/internal/process/main.js`) are lazy getters that instantiate `tty.WriteStream` / `tty.ReadStream` when `stdio.isTTY(fd)` is true and otherwise fall back to non-TTY stream objects, so `tty.js` is not loaded unless a program reads a terminal stream or requires `'tty'`. `chalk@5` and `supports-color@10` give Node's exact bytes under `FORCE_COLOR=1`, `FORCE_COLOR=0`, piped output and a pseudo-terminal.
 
 Known differences from Node 26.15.0:
@@ -902,7 +902,6 @@ Tests: `tests/js/node/readline/`, against what Node printed, the terminal cases 
 
 Known differences from Node 26.15.0:
 
-- **Raw mode** also turns off the terminal's output processing (`bindings/tty.py`), where Node keeps it: while a terminal interface is open, a `\n` the program writes itself (`console.log`) moves down without going to the first column.
 - **Editing**: no undo (Ctrl+_), redo, yank-pop (Alt+Y) or reverse history search. Ctrl+Z emits `'SIGTSTP'` if it has a listener and otherwise does nothing: the process does not stop.
 - **Screen output** is the same cursor moves in most cases, not byte for byte. Node leaves a stale row in one case of a wrapped line with wide characters, which does not happen here.
 - **Internal members**: the methods and fields whose names start with `_` are not all Node's, and `Interface.prototype` has another list.

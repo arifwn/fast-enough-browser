@@ -1,6 +1,6 @@
 // What `readline.Interface` and `readline/promises`' share: reading lines, and
 // on a terminal editing one, with history and completion. A stream that is no
-// terminal is split with one regular expression per chunk, so the cost of a
+// terminal is split with string methods, a pass per chunk, so the cost of a
 // line does not grow with its characters.
 'use strict';
 

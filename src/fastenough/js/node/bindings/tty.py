@@ -6,6 +6,8 @@ import atexit
 import errno as errno_mod
 import os
 import re
+import signal
+import threading
 from typing import TYPE_CHECKING, Any
 
 import fastenough.js.api as js
@@ -14,10 +16,8 @@ from ..errors import throw_system_error
 
 try:
     import termios
-    import tty as py_tty
 except ImportError:  # Windows
     termios = None  # type: ignore[assignment]
-    py_tty = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     from fastenough.js.node.runtime import Runtime
@@ -71,12 +71,46 @@ def _real_fd(runtime: Runtime, fd: int) -> int | None:
         return None
 
 
+def _set_raw(fd: int, mode: list[Any]) -> None:
+    """libuv's raw mode over the terminal's own ``mode``. Unlike
+    ``tty.setraw`` it keeps output processing, so a line feed still returns
+    the cursor to the first column.
+    """
+    iflag, oflag, cflag, lflag, ispeed, ospeed, chars = mode
+    iflag &= ~(
+        termios.BRKINT | termios.ICRNL | termios.INPCK | termios.ISTRIP | termios.IXON
+    )
+    oflag |= termios.ONLCR
+    cflag |= termios.CS8
+    lflag &= ~(termios.ECHO | termios.ICANON | termios.IEXTEN | termios.ISIG)
+    chars = list(chars)
+    chars[termios.VMIN], chars[termios.VTIME] = 1, 0
+    raw = [iflag, oflag, cflag, lflag, ispeed, ospeed, chars]
+    termios.tcsetattr(fd, termios.TCSANOW, raw)
+
+
 def create(runtime: Runtime) -> js.Object:
     realm = runtime.realm
     binding: Any = realm.evaluate_script("({})")
     pair = realm.evaluate_script("(cols, rows) => [cols, rows]")
     saved_modes: dict[int, list[Any]] = {}
     atexit_registered = False
+
+    def on_terminate(number: int, frame: Any) -> None:
+        # As Node: give the terminal back, then die of the signal.
+        restore_all()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+
+    def watch_terminate(on: bool) -> None:
+        """Handle SIGTERM while a terminal is raw, unless someone else does."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        found, wanted = signal.SIG_DFL, on_terminate
+        if not on:
+            found, wanted = wanted, found
+        if signal.getsignal(signal.SIGTERM) == found:
+            signal.signal(signal.SIGTERM, wanted)
 
     def restore_all() -> None:
         if termios is None:
@@ -141,7 +175,7 @@ def create(runtime: Runtime) -> js.Object:
 
     def set_raw_mode(fd: Any, mode: Any) -> float:
         nonlocal atexit_registered
-        if termios is None or py_tty is None:
+        if termios is None:
             return 0.0
         real_fd = _real_fd(runtime, int(fd))
         if real_fd is None:
@@ -155,6 +189,8 @@ def create(runtime: Runtime) -> js.Object:
                 except termios.error as err:
                     code = err.args[0] if err.args else errno_mod.EINVAL
                     return float(code)
+                if not saved_modes:
+                    watch_terminate(False)
             return 0.0
 
         if real_fd not in saved_modes:
@@ -166,8 +202,9 @@ def create(runtime: Runtime) -> js.Object:
             if not atexit_registered:
                 atexit.register(restore_all)
                 atexit_registered = True
+            watch_terminate(True)
         try:
-            py_tty.setraw(real_fd, termios.TCSANOW)
+            _set_raw(real_fd, saved_modes[real_fd])
         except termios.error as err:
             code = err.args[0] if err.args else errno_mod.EINVAL
             return float(code)
