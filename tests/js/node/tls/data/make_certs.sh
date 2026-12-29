@@ -24,7 +24,8 @@ rsa() { openssl genrsa -out "$1-key.testpem" 2048 2>/dev/null; }
 issue() {
     name=$1 ca=$2 subject=$3 ext=$4
     shift 4
-    printf '%s\n' "$ext" | tr ';' '\n' > "$work/ext"
+    printf '%s\n' "$ext" 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid' |
+        tr ';' '\n' > "$work/ext"
     openssl req -new -key "$name-key.testpem" -subj "$subject" -out "$work/csr"
     openssl x509 -req -in "$work/csr" -CA "$ca-cert.testpem" \
         -CAkey "$ca-key.testpem" -CAcreateserial -CAserial "$work/serial" \

@@ -207,27 +207,62 @@ function onHello(socket, chunk) {
   });
 }
 
-// The context and protocols for a `ClientHello`, unless a `tls.Server`
-// gave its own way of choosing.
+// The context and protocols for a `ClientHello`: what `SNICallback` says
+// for its name, and what `ALPNCallback` or the list says for its protocols.
 TLSSocket.prototype[kSelect] = function select(hello, done) {
   const state = this[kState];
   const { options } = state;
-  if (state.secureContext === null) {
+  let answered = false;
+  const choose = (secureContext) => {
+    let alpn;
     try {
-      state.secureContext = createSecureContext(options);
+      if (secureContext === null || secureContext === undefined) {
+        state.secureContext ??= createSecureContext(options);
+        secureContext = state.secureContext;
+      } else if (!(secureContext instanceof SecureContext)) {
+        secureContext = createSecureContext(secureContext);
+      }
+      alpn = protocolsFor(options, hello);
     } catch (error) {
       done(error);
       return;
     }
+    done(null, secureContext, alpn);
+  };
+  if (!hello.servername || !options.SNICallback) {
+    choose(null);
+    return;
   }
-  const alpn = alpnNames(options.ALPNProtocols);
-  if (noCommonProtocol(alpn, hello.alpn)) done(noProtocol());
-  else done(null, state.secureContext, alpn);
+  const answer = (error, secureContext) => {
+    if (answered) return;
+    answered = true;
+    if (error) done(error);
+    else choose(secureContext);
+  };
+  try {
+    options.SNICallback(hello.servername, answer);
+  } catch (error) {
+    answer(error);
+  }
 };
 
-function noCommonProtocol(ours, theirs) {
-  return ours.length > 0 && theirs.length > 0 &&
-    !theirs.some((name) => ours.includes(name));
+function protocolsFor(options, hello) {
+  if (options.ALPNCallback && hello.alpn.length > 0) {
+    const chosen = options.ALPNCallback({
+      servername: hello.servername || false, protocols: [...hello.alpn],
+    });
+    if (chosen === undefined) throw noProtocol();
+    if (!hello.alpn.includes(chosen)) {
+      throw new codes.ERR_TLS_ALPN_CALLBACK_INVALID_RESULT(chosen, hello.alpn);
+    }
+    return [chosen];
+  }
+  const ours = alpnNames(options.ALPNProtocols);
+  if (ours.length > 0 && hello.alpn.length > 0 &&
+      !hello.alpn.some((name) => ours.includes(name))) {
+    throw noProtocol();
+  }
+  return ours;
 }
 
 function noProtocol() {
@@ -713,5 +748,4 @@ function connect(...args) {
   return socket;
 }
 
-module.exports = { TLSSocket, connect, kSelect, kStart, kTlsError,
-                   noCommonProtocol, noProtocol };
+module.exports = { TLSSocket, connect, kTlsError };

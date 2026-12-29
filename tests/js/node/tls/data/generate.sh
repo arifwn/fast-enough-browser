@@ -13,3 +13,4 @@ node client_cases.js "$(cat "$work/ports")" > client_cases.json
 exec 3>&-
 wait "$server"
 node api_cases.js > api_cases.json
+node server_cases.js > server_cases.json

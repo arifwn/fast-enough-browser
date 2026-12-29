@@ -6,6 +6,7 @@ const {
   SecureContext, createSecureContext, convertALPNProtocols, defaults,
 } = require('internal/tls/secure_context');
 const { checkServerIdentity } = require('internal/tls/identity');
+const { Server, createServer } = require('internal/tls/server');
 const { codes } = require('internal/errors');
 const binding = internalBinding('tls');
 
@@ -42,9 +43,11 @@ module.exports = {
   connect,
   convertALPNProtocols,
   createSecureContext,
+  createServer,
   getCACertificates,
   getCiphers,
   SecureContext,
+  Server,
   TLSSocket,
 };
 
