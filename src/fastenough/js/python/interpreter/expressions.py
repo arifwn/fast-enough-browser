@@ -1,9 +1,9 @@
 """Evaluation of expressions (ECMA-262 13).
 
 A plain function here may only evaluate *leaf* nodes (literals, identifiers
-and ``this``), which never evaluate another node: anything deeper is left to
-a generator, so that no chain of operators or member accesses nests on the
-Python stack.
+and ``this``), which never evaluate another node, or call ``quick``, which
+never recurses: anything deeper is left to a generator, so that no chain of
+operators or member accesses nests on the Python stack.
 """
 
 from __future__ import annotations

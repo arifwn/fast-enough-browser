@@ -93,7 +93,7 @@ Evaluating a node is described under "Evaluation". Anything that may run JS is a
 
 - **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators (and the two requests under "Suspending" below), and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
 - **Throwing** is the exception `JSThrow`. A JS `catch` or `finally` is `except JSThrow` that records the completion, followed by ordinary code; never a Python `finally`, and never catch `BaseException`. Python `finally` is only for bookkeeping that must run on termination too.
-- **A step** is one resumption of a generator. The budget, `interrupt()`, progress reports and the trace hook are checked there, so every loop that can run long must yield in each turn.
+- **A step** is one resumption of a generator. The budget, `interrupt()`, progress reports and the trace hook are checked there, so every loop that can run long must yield or call `agent.charge` in each turn. A step is a unit of the engine, not of the script: how many steps a script takes changes when the engine does.
 - **Suspending.** `sent = yield Suspend(value)` suspends a slice of the stack, which `run_slice` runs again (see "Generators"). Inside an async body or generator, `value = yield await_value(v)` is the specification's `Await(v)`: a `Suspend` of the subclass `Await`, so whoever runs the slice can tell it from a `yield`. It is only valid inside a slice. A frame that can be inside a slice must never change agent state (contexts, call depth, the microtask queue) in a Python `finally`: a dropped slice is closed by the garbage collector in the middle of whatever else is running.
 - **`return` can arrive inside an expression.** `generator.return()` raises `GeneratorReturn` at the `yield`. Code that cleans up in `except JSThrow` around something that can `yield` (closing an iterator, say) must handle it too.
 - **Current realm.** Operations take no realm; `raise throw_type_error("...")` and `to_object` use that of the running execution context.
@@ -127,6 +127,7 @@ Names follow the specification's abstract operations, and each function's docstr
 | --- | --- |
 | `core.py` | the dispatch table `EVAL`, completions, `ScriptRecord`, stack frames |
 | `expressions.py`, `operators.py`, `references.py` | expressions, the operators, identifier and property references |
+| `quick.py` | work that runs no JS, done without a generator |
 | `statements.py`, `patterns.py`, `iteration.py` | statements, destructuring, `for-in`, `for-of`, spread, templates |
 | `functions.py`, `classes.py` | function objects and their instantiation, classes and `super` |
 | `script.py` | `ScriptEvaluation` and `GlobalDeclarationInstantiation` |
@@ -134,11 +135,11 @@ Names follow the specification's abstract operations, and each function's docstr
 
 Environment records, private names and the arguments objects are in `js.python.runtime`; `eval` is in `builtins/global_eval.py` and `Function()` in `builtins/function.py`.
 
-**Calling convention.** `evaluate(node, cx)` is `EVAL[type(node)](node, cx)` and returns either a value or a generator, told apart by `type(result) is GeneratorType`. Every node that evaluates another node is a generator, so the depth of an expression never becomes Python recursion.
+**Calling convention.** `evaluate(node, cx)` is `EVAL[type(node)](node, cx)` and returns either a value or a generator, told apart by `type(result) is GeneratorType`. A node that evaluates another node is a generator, or does it all with `quick`, which never recurses (see "Short paths"), so the depth of an expression never becomes Python recursion.
 
 **Completions.** A normal completion is the value itself, `None` standing for *empty*. `break`, `continue` and `return` are an immutable `Abrupt(kind, value, target)` returned by statements. Only `throw` is an exception (`JSThrow`), and an engine exception never stands for a JS completion.
 
-**What is inlined, and why.** Literals, `this`, identifiers bound in declarative environments, the global object's own data properties, number arithmetic and comparisons, and `++`/`--` of a declarative number are done without a generator: no script can observe the difference, and each skipped generator is a skipped step (ADR 0041, "Steps"). Anything that can reach a getter, a proxy or a conversion yields. Every turn of a loop yields or calls `agent.charge`, so the step budget and `interrupt()` stop any loop.
+**What is inlined, and why.** Work that can run no JS is done at once, without a generator, when no script can tell: see "Short paths". Anything that can reach a getter, a setter, a proxy or a conversion of an object yields. Every turn of a loop yields or calls `agent.charge`, so the step budget and `interrupt()` stop any loop.
 
 **Static semantics** (declared names, Annex B candidates, whether a function needs `arguments`, whether a loop body can capture its environment) are computed once and cached on the node (`Node.info`). The tree is otherwise never written: the same tree runs in many realms (`engine.py` keeps a bounded cache of parsed scripts), and per-realm state such as template objects is in the `ScriptRecord`.
 
@@ -179,6 +180,57 @@ Environment records, private names and the arguments objects are in `js.python.r
 | `language/types` | 211 | 0 | 0 | 0 |
 | `language/white-space` | 134 | 0 | 0 | 0 |
 | `all` | 79081 | 963 | 0 | 14027 |
+
+## Short paths
+
+A generator costs far more than a function call: it is made, resumed, and ends by raising `StopIteration` through the driver. So the usual case of an operation is done at once where it can run no JS. ADR 0041 stands: the tree is still walked, and the full path of every operation is still there, beside the short one.
+
+| Short path | Where | Taken when | Full path otherwise |
+| --- | --- | --- | --- |
+| Loads: literals, `this`, identifiers, member chains | `quick.load`, `references.identifier` | names are in declarative records or are own data properties of the global object; properties are data properties (or absent) on ordinary objects | `with`, accessors, proxies, typed arrays, namespaces, mapped `arguments`, `super`, private names |
+| Operators over loads: binary, `!`, `typeof`, `-`, then `&&`, `||`, `??` | `quick.operand`, `quick.condition` | the operator needs no conversion of an object | the operator's generator |
+| `=`, `+=` and the like, `++`, `--` | `quick.assign`, `quick.update` | a binding of a declarative record, or a write `set_now` can do | `reference_of` and `PutValue` |
+| `[[Get]]` | `objects.get_now` | every object on the way is ordinary for `[[Get]]` | `JSObject.get` |
+| `[[Set]]` | `objects.set_now` | a writable own data property, or a new one with no setter, read-only property or exotic object on the chain; array elements | `JSObject.set` |
+| `instanceof` | `operations.instanceof_now` | the default `Symbol.hasInstance`, a data `prototype`, ordinary prototypes | `instanceof_operator` |
+| Calls | `expressions._call` | the callee and arguments are loads, or need their own generator one by one; a built-in that runs no JS takes none | `evaluate_callee` for `super`, `with`, optional and computed shapes |
+| `if`, `?:`, `let`, `const`, `var`, object literals, `return` | `statements.py`, `expressions.py` | their expressions are as above | a generator from the point that needs it |
+
+A function body's `return`, and the statements of a plain block under `if`, run in their caller's generator. A call with plain parameters, defaults or a rest parameter binds them without one, and a sloppy function without `let`, `const` or `class` gets no second environment.
+
+**The rule for adding one.**
+
+1. It does exactly what the specification's steps would, or it gives up having changed nothing a script can see, and the full path starts from the beginning. So a short path only reads until it is sure, and its one write comes last.
+2. It raises nothing the full path would not raise, and `cx.node` is what the full path would have left (error positions and `stack` come from it).
+3. It never recurses with the shape of the program: `quick.py` puts one operator over loads and `&&`, `||` over operands, and a member or logical chain longer than `MAX_CHAIN` (8) misses at once, or each node of it would walk the rest again. A plain evaluator never calls `evaluate` on a node that could evaluate another plain evaluator's children.
+4. An exotic object is left to its own methods. The flags `plain_get`, `plain_chain` and `plain_set` are worked out from a class's methods when it is defined, so a new exotic class is left alone without being listed.
+5. A loop still reaches the driver or `agent.charge` in every turn.
+6. A test in `tests/js/python/interpreter/test_short_paths.py` shows it cannot be told apart, and a measurement shows it is worth its lines.
+
+**Figures.** CPython 3.15.2, quiet machine, before (master 571f585) and after.
+
+| `tools/bench_js_node.py` | before | after | Node 26.15.0 |
+| --- | --- | --- | --- |
+| `pipeline` of 2,000 chunks of 1 KiB | 5.53 s | 2.90 s | 0.005 s |
+| `net` echo, 16 MiB | 2.08 s | 1.35 s | 0.037 s |
+| 200 short connections | 4.87 s | 2.70 s | 0.058 s |
+
+| `tools/bench_js_eval.py`, us per iteration | before | after |
+| --- | --- | --- |
+| driver loop (globals) | 23.7 | 10.9 |
+| driver loop (locals) | 9.0 | 6.4 |
+| arithmetic (locals, `let`) | 4.5 | 3.5 |
+| function call | 14.7 | 11.0 |
+| method call, two arguments | 17.4 | 12.6 |
+| property writes | 38.7 | 11.4 |
+| `if` and `&&` on properties | 20.5 | 9.8 |
+| object literal | 15.4 | 8.0 |
+| closure, made and called | 32.2 | 31.5 |
+| generator, per value | 34.0 | 32.6 |
+| typed array, per element | 46.2 | 46.6 |
+| `await`, per await | 39.6 | 39.7 |
+
+The `pipeline` program takes a fifth of the driver steps it took (5.4 million to 1.0 million). What is left is mostly JS calls, two generators each (the call expression and `[[Call]]`), and the blocks, tests and declarations that hold a call.
 
 ## Generators
 

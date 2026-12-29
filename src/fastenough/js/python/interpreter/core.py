@@ -8,9 +8,10 @@ that gives it::
     if type(value) is GeneratorType:
         value = yield value
 
-Literals, ``this`` and reads of declarative bindings are results at once (the
-shortcut ADR 0041 allows: no script can tell). No engine value is a Python
-generator, so the test is safe.
+Literals, ``this``, reads of bindings and data properties, and much else that
+runs no JS are results at once (``quick``, the shortcut ADR 0041 allows: no
+script can tell). No engine value is a Python generator, so the test is
+safe.
 
 **Completions.** A statement's result is its completion value when it
 completes normally, ``None`` meaning *empty*, or an :class:`Abrupt` record for
