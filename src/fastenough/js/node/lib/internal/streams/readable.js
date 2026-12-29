@@ -1253,4 +1253,13 @@ Readable.from = function (iterable, opts) {
   return from(Readable, iterable, opts);
 };
 
+// js-node-webstreams.
+// The bridges to Web Streams, which are loaded when one is first called.
+Readable.fromWeb = function (readableStream, options) {
+  return require('internal/webstreams/adapters').fromReadableStream(readableStream, options);
+};
+Readable.toWeb = function (streamReadable, options) {
+  return require('internal/webstreams/adapters').toReadableStream(streamReadable, options);
+};
+
 module.exports = Readable;

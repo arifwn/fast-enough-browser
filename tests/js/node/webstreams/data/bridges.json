@@ -1,0 +1,462 @@
+{
+ "fileToWeb": [
+  [
+   "ReadableStream"
+  ],
+  [
+   "Uint8Array",
+   4
+  ],
+  [
+   "Uint8Array",
+   4
+  ],
+  [
+   "Uint8Array",
+   4
+  ],
+  [
+   "Uint8Array",
+   4
+  ],
+  [
+   "Uint8Array",
+   1
+  ],
+  [
+   "alpha\nbeta\ngamma\n"
+  ]
+ ],
+ "toWebBytes": [
+  [
+   [
+    97,
+    98,
+    99
+   ],
+   true
+  ]
+ ],
+ "toWebObjects": [
+  [
+   [
+    {
+     "a": 1
+    },
+    "two"
+   ]
+  ]
+ ],
+ "toWebErrorsAndCancel": [
+  [
+   [
+    "Error",
+    null,
+    "broken"
+   ]
+  ],
+  [
+   "error",
+   "enough"
+  ],
+  [
+   true
+  ],
+  [
+   [
+    "AbortError",
+    "ABORT_ERR",
+    "The operation was aborted"
+   ]
+  ],
+  [
+   true
+  ]
+ ],
+ "fromWeb": [
+  [
+   "ab"
+  ],
+  [
+   "end"
+  ],
+  [
+   "close"
+  ],
+  [
+   [
+    {
+     "n": 1
+    }
+   ]
+  ]
+ ],
+ "fromWebErrors": [
+  [
+   "error",
+   "web broke"
+  ],
+  [
+   true
+  ],
+  [
+   "cancel",
+   "no more"
+  ],
+  [
+   "error",
+   "no more"
+  ]
+ ],
+ "writableFromWeb": [
+  [
+   "write",
+   true,
+   [
+    97,
+    98
+   ]
+  ],
+  [
+   "write",
+   true,
+   [
+    99
+   ]
+  ],
+  [
+   "sink close"
+  ],
+  [
+   "done",
+   true
+  ],
+  [
+   "write",
+   true,
+   [
+    120,
+    121
+   ]
+  ],
+  [
+   "sink close"
+  ]
+ ],
+ "writableFromWebErrors": [
+  [
+   [
+    "Error",
+    null,
+    "sink broke"
+   ]
+  ],
+  [
+   "sink abort",
+   "Error",
+   "give up"
+  ],
+  [
+   "error",
+   "give up"
+  ]
+ ],
+ "writableToWeb": [
+  [
+   "write",
+   "one"
+  ],
+  [
+   "write",
+   "two"
+  ],
+  [
+   "final"
+  ],
+  [
+   true
+  ],
+  [
+   [
+    "Error",
+    null,
+    "disk full"
+   ]
+  ],
+  [
+   [
+    "AbortError",
+    "ABORT_ERR",
+    "The operation was aborted"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_STATE",
+    "Invalid state: WritableStream is closed"
+   ]
+  ]
+ ],
+ "duplexFromWeb": [
+  [
+   "QUIET",
+   [
+    "finish",
+    "close"
+   ]
+  ]
+ ],
+ "duplexToWeb": [
+  [
+   "round"
+  ]
+ ],
+ "consumers": [
+  [
+   "web",
+   "{\"a\":1}",
+   {
+    "a": 1
+   }
+  ],
+  [
+   {
+    "type": "Buffer",
+    "data": [
+     123,
+     34,
+     97,
+     34,
+     58,
+     49,
+     125
+    ]
+   },
+   [
+    123,
+    34,
+    97,
+    34,
+    58,
+    49,
+    125
+   ],
+   7
+  ],
+  [
+   "node",
+   "{\"a\":1}",
+   {
+    "a": 1
+   }
+  ],
+  [
+   {
+    "type": "Buffer",
+    "data": [
+     123,
+     34,
+     97,
+     34,
+     58,
+     49,
+     125
+    ]
+   },
+   [
+    123,
+    34,
+    97,
+    34,
+    58,
+    49,
+    125
+   ],
+   7
+  ],
+  [
+   "generator",
+   "{\"a\":1}",
+   {
+    "a": 1
+   }
+  ],
+  [
+   {
+    "type": "Buffer",
+    "data": [
+     123,
+     34,
+     97,
+     34,
+     58,
+     49,
+     125
+    ]
+   },
+   [
+    123,
+    34,
+    97,
+    34,
+    58,
+    49,
+    125
+   ],
+   7
+  ],
+  [
+   "€"
+  ],
+  [
+   {
+    "type": "Buffer",
+    "data": [
+     49,
+     195,
+     169,
+     2
+    ]
+   }
+  ],
+  [
+   "ERR_INVALID_ARG_TYPE"
+  ],
+  [
+   "SyntaxError"
+  ]
+ ],
+ "backpressureFromNode": [
+  [
+   40,
+   true
+  ]
+ ],
+ "backpressureToWeb": [
+  [
+   true
+  ],
+  [
+   true
+  ]
+ ],
+ "backpressureWritableToWeb": [
+  [
+   1,
+   1,
+   6
+  ],
+  [
+   "all written"
+  ]
+ ],
+ "argumentErrors": [
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"readableStream\" argument must be an instance of ReadableStream. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"options\" argument must be of type object. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'options.encoding' is invalid. Received 'xx'"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"options.objectMode\" property must be of type boolean. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"signal\" argument must be an instance of AbortSignal. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"streamReadable\" argument must be an stream.Readable. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_VALUE",
+    "The property 'options.type' must be one of: 'bytes', undefined. Received 'x'"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"writableStream\" argument must be an instance of WritableStream. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"options.decodeStrings\" property must be of type boolean. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"streamWritable\" argument must be an stream.Writable. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"pair\" argument must be of type object. Received type number (1)"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"pair.readable\" property must be an instance of ReadableStream. Received undefined"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"pair.writable\" property must be an instance of WritableStream. Received undefined"
+   ]
+  ],
+  [
+   [
+    "TypeError",
+    "ERR_INVALID_ARG_TYPE",
+    "The \"duplex\" argument must be an stream.Duplex. Received type number (1)"
+   ]
+  ],
+  [
+   2,
+   2,
+   2,
+   1,
+   2,
+   2
+  ]
+ ]
+}
