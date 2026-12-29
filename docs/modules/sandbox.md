@@ -1,5 +1,7 @@
 # `fastenough.sandbox`
 
+See also the [implementation notes](sandbox-notes.md) of each finished step.
+
 ## Purpose
 
 Isolate the untrusted engine (`dom`, `css`, `renderer`, `js`, `webapi`, `driver.page`) inside a locked child process while keeping files, network access, cookies, and platform UI in the browser process ([ADR 0021](../adr/0021-sandboxed-engine-process.md)). Library callers rendering untrusted documents can also use it directly.

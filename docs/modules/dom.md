@@ -1,5 +1,7 @@
 # `fastenough.dom`
 
+See also the [implementation notes](dom-notes.md) of each finished step.
+
 ## Purpose
 
 Parse HTML into a structured, mutable document tree and provide a browser-style API to query and manipulate it. The module should be useful on its own in any Python project (scraping, templating checks, HTML cleanup, tests), and it should be the tree that a JavaScript engine manipulates through `webapi`.

@@ -15,6 +15,7 @@ This directory holds the design of `fastenough`: what each module is for, how th
 | [modules/net.md](modules/net.md) | Fetching resources: URL schemes, HTTP, cookies, cache. |
 | [modules/renderer.md](modules/renderer.md) | Layout, painting, and output backends (raster, PNG, text mode, UI surfaces). |
 | [modules/ui.md](modules/ui.md) | The standalone browser application and its platform shells. |
+| `modules/NAME-notes.md` | What each finished step added to a module, with measured browser behaviour, limits and traps. Long: search them for a name. |
 | [adr/](adr/README.md) | Architecture decision records: individual decisions with their context and consequences. |
 
 ## Conventions

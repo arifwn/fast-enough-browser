@@ -1,5 +1,7 @@
 # `fastenough.js`
 
+See also the [implementation notes](js-notes.md) of each finished step.
+
 ## Purpose
 
 Run JavaScript, in the browser and on its own. The module has three parts:

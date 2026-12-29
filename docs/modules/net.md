@@ -1,5 +1,7 @@
 # `fastenough.net`
 
+See also the [implementation notes](net-notes.md) of each finished step.
+
 ## Purpose
 
 Load resources for the browser: documents, stylesheets, scripts, images, fonts. It is built on the Python standard library so it works anywhere Python runs, and it is usable on its own as a small browser-like HTTP client (cookies, redirects, caching).

@@ -1,5 +1,7 @@
 # `fastenough.renderer`
 
+See also the [implementation notes](renderer-notes.md) of each finished step.
+
 ## Purpose
 
 Turn a styled document into output: pixels in a GUI surface, a raw RGBA buffer, a PNG file, or a character grid for a text-mode browser. It is pure Python so that it can be used headlessly in other projects (screenshots, thumbnails, HTML-to-image, HTML-to-text), and it has no knowledge of any particular windowing toolkit.

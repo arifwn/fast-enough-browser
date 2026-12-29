@@ -1,5 +1,7 @@
 # `fastenough.ui`
 
+See also the [implementation notes](ui-notes.md) of each finished step.
+
 ## Purpose
 
 The standalone browser application. It wires every other module together into a usable browser and provides the platform-specific shell: windows, tabs, address bar, navigation, input handling and the event loop. It is started by the `fastenough.browser` launcher: `python -m fastenough.browser`, `python -m fastenough` or `fastenough` ([ADR 0008](../adr/0008-browser-launcher-module.md)).

@@ -1,5 +1,7 @@
 # `fastenough.css`
 
+See also the [implementation notes](css-notes.md) of each finished step.
+
 ## Purpose
 
 Parse CSS and compute styles for a document tree. It is usable on its own, for example to parse and rewrite stylesheets, or to match selectors against any tree that implements the element protocol (not only `fastenough.dom`).
