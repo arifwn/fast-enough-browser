@@ -52,7 +52,7 @@ atexit.register(_restore_blocking)
 def system_error(runtime: Runtime, number: int, syscall: str) -> js.Object:
     """The error Node gives for a stream's system call: ``write EPIPE``."""
     code = errno_codes.errorcode.get(number, "UNKNOWN")
-    value = runtime.realm.global_object.get("Error").construct(f"{syscall} {code}")
+    value = runtime.error_constructor.construct(f"{syscall} {code}")
     value.set("errno", float(-number))
     value.set("code", code)
     value.set("syscall", syscall)

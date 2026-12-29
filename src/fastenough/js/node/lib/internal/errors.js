@@ -126,7 +126,8 @@ E('ERR_INVALID_ARG_TYPE', (name, expected, actual) => {
 }, TypeError);
 E('ERR_INVALID_ARG_VALUE', (name, value, reason = 'is invalid') => {
   const kind = name.includes('.') ? 'property' : 'argument';
-  let shown = typeof value === 'string' ? `'${value}'` : String(value);
+  // As Node: the value as `inspect` shows it (loaded only for this message).
+  let shown = require('internal/util/inspect').inspect(value);
   if (shown.length > 128) shown = `${shown.slice(0, 128)}...`;
   return `The ${kind} '${name}' ${reason}. Received ${shown}`;
 }, TypeError);
@@ -236,7 +237,10 @@ E('ERR_METHOD_NOT_IMPLEMENTED', 'The %s method is not implemented');
 E('ERR_MISSING_ARGS', (...args) => {
   let msg = 'The ';
   const len = args.length;
-  const wrap = (a) => `"${a}"`;
+  // An array names alternatives: ['a', 'b'] is `"a" or "b"`.
+  const wrap = (a) => (Array.isArray(a)
+    ? a.map((name) => `"${name}"`).join(' or ')
+    : `"${a}"`);
   if (len === 1) {
     msg += `${wrap(args[0])} argument`;
   } else if (len === 2) {

@@ -1,35 +1,18 @@
 // The errors of sockets, shaped as Node's.
 'use strict';
 
-const { codes, E } = require('internal/errors');
+const { codes } = require('internal/errors');
 const binding = internalBinding('tcp');
 const { errorName, errorText } = binding;
 const Error_ = Error;
 
-// Node words this one with "or"; the shared entry words it with "and".
-const missingArgs = codes.ERR_MISSING_ARGS;
-E('ERR_MISSING_ARGS', 'The %s argument must be specified', TypeError);
-const MissingOneOf = codes.ERR_MISSING_ARGS;
-codes.ERR_MISSING_ARGS = missingArgs;
-
+// Node's "a" or "b" form of a missing argument.
 function missingOneOf(...names) {
-  return new MissingOneOf(names.map((name) => `"${name}"`).join(' or '));
+  return new codes.ERR_MISSING_ARGS(names);
 }
 
-// Node shows the value as `inspect` does, the shared entry as `String`.
-const invalidArgValue = codes.ERR_INVALID_ARG_VALUE;
-E('ERR_INVALID_ARG_VALUE', (name, value, reason) => {
-  const { inspect } = require('util');
-  let shown = inspect(value);
-  if (shown.length > 128) shown = `${shown.slice(0, 128)}...`;
-  const kind = name.includes('.') ? 'property' : 'argument';
-  return `The ${kind} '${name}' ${reason}. Received ${shown}`;
-}, TypeError);
-const InvalidOptions = codes.ERR_INVALID_ARG_VALUE;
-codes.ERR_INVALID_ARG_VALUE = invalidArgValue;
-
 function invalidOptions(value, reason = 'is invalid') {
-  return new InvalidOptions('options', value, reason);
+  return new codes.ERR_INVALID_ARG_VALUE('options', value, reason);
 }
 
 // A failed call: `read ECONNRESET`.

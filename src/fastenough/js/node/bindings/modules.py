@@ -229,6 +229,6 @@ def _failure(runtime: Runtime, error: js.ThrownError | None) -> js.ThrownError:
 
 
 def _invalid_config(runtime: Runtime, error: ResolveError) -> js.ThrowError:
-    value = runtime.realm.global_object.get("Error").construct(error.message)
+    value = runtime.error_constructor.construct(error.message)
     value.set("code", error.code)
     return js.ThrowError(value)

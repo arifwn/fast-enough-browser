@@ -162,6 +162,9 @@ class Runtime:
         )
         self.agent = js.get_engine(engine).create_agent(limits=limits, hooks=self.hooks)
         self.realm = self.agent.create_realm()
+        #: The realm's ``Error``, taken before a program can replace the global:
+        #: what bindings build the errors they throw with.
+        self.error_constructor: js.Object = self.realm.global_object.get("Error")
         self._bindings: dict[str, js.Object] = {}
         self._resolver: Resolver | None = None
         self._syntax_frames: dict[Any, Any] = {}

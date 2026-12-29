@@ -614,7 +614,6 @@ function prefinish(stream, state) {
 function emitFinish(stream, state) {
   if (!state.finished && !state.destroyed && !state.errored) {
     state.finished = true;
-    stream.writable = false;
     const cbs = state.onFinished;
     if (cbs.length > 0) {
       state.onFinished = [];
@@ -660,7 +659,6 @@ function endWritable(stream, state, cb) {
     }
   }
   state.ended = true;
-  stream.writable = false;
 }
 
 Writable.prototype.destroy = destroyImpl.destroy;

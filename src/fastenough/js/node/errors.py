@@ -68,8 +68,7 @@ def system_error(
         message += f" '{path}'"
         if dest is not None:
             message += f" -> '{dest}'"
-    realm = runtime.realm
-    value = realm.global_object.get("Error").construct(message)
+    value = runtime.error_constructor.construct(message)
     value.set("errno", float(-number))
     value.set("code", code)
     value.set("syscall", syscall)

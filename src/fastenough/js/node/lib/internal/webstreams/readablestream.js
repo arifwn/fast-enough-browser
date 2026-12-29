@@ -453,9 +453,8 @@ class ReadableStreamBYOBReader {
       throw invalidState('ReadableStream is locked');
     }
     if (!isByteController(stream[kStream].controller)) {
-      // An object, so that the message has the stream as inspect shows it.
       throw new codes.ERR_INVALID_ARG_VALUE(
-        'stream', { toString: () => inspect(stream) }, 'must be a byte stream');
+        'stream', stream, 'must be a byte stream');
     }
     initializeReader(this, stream, true);
   }

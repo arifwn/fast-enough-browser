@@ -249,10 +249,7 @@ Socket.prototype.connect = function connect(...args) {
     this._handle = null;
     this[kPeerName] = null;
     this[kSockName] = null;
-    // Both sides are open again (`_undestroy` keeps a finished one shut).
     delete this.write;
-    this._writableState.writable = true;
-    this._readableState.readable = true;
     this._undestroy();
   }
   if (callback !== null) this.once('connect', callback);

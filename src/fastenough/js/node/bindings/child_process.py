@@ -345,7 +345,7 @@ def _communicate_with_limits(
 
 
 def _spawn_error_object(
-    realm: Any,
+    runtime: Any,
     errno_val: int,
     syscall: str,
     path: str,
@@ -353,7 +353,8 @@ def _spawn_error_object(
 ) -> js.Object:
     code = errno_mod.errorcode.get(errno_val, "UNKNOWN")
     msg = f"{syscall} {code}"
-    err_obj = realm.global_object.get("Error").construct(msg)
+    realm = runtime.realm
+    err_obj = runtime.error_constructor.construct(msg)
     err_obj.set("errno", float(-errno_val))
     err_obj.set("code", code)
     err_obj.set("syscall", syscall)
@@ -486,7 +487,7 @@ def create(runtime: Runtime) -> js.Object:
             eno = err.errno or errno_mod.ENOENT
             result.set(
                 "error",
-                _spawn_error_object(realm, eno, f"spawnSync {file_s}", file_s, args),
+                _spawn_error_object(runtime, eno, f"spawnSync {file_s}", file_s, args),
             )
             result.set("status", js.Null)
             result.set("signal", js.Null)
@@ -519,7 +520,7 @@ def create(runtime: Runtime) -> js.Object:
             result.set(
                 "error",
                 _spawn_error_object(
-                    realm,
+                    runtime,
                     errno_mod.ETIMEDOUT,
                     f"spawnSync {file_s}",
                     file_s,
@@ -530,7 +531,7 @@ def create(runtime: Runtime) -> js.Object:
             result.set(
                 "error",
                 _spawn_error_object(
-                    realm,
+                    runtime,
                     errno_mod.ENOBUFS,
                     f"spawnSync {file_s}",
                     file_s,

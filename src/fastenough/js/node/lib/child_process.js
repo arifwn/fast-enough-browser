@@ -6,7 +6,8 @@ const { Buffer } = require('buffer');
 const { codes } = require('internal/errors');
 const { validateAbortSignal } = require('internal/validators');
 const { abortError } = require('internal/fs/utils');
-const { nextTick } = require('process');
+const processModule = require('process');
+const { nextTick } = processModule;
 const binding = internalBinding('child_process');
 const host = internalBinding('host');
 
@@ -97,9 +98,9 @@ function normalizeStdio(stdio) {
     } else if (item === 'inherit' || item === i) {
       out[i] = 'inherit';
     } else if (
-      (i === 0 && item === globalThis.process?.stdin) ||
-      (i === 1 && item === globalThis.process?.stdout) ||
-      (i === 2 && item === globalThis.process?.stderr)
+      (i === 0 && item === processModule.stdin) ||
+      (i === 1 && item === processModule.stdout) ||
+      (i === 2 && item === processModule.stderr)
     ) {
       out[i] = 'inherit';
     } else {
@@ -248,8 +249,8 @@ function _checkExecSyncError(ret, cmd, rawStdio) {
       ? ret.stderr
       : ret.stderr.toString('utf8');
     const stdioNorm = rawStdio === undefined ? ['pipe', 'pipe', 'pipe'] : normalizeStdio(rawStdio);
-    if (stdioNorm[2] === 'pipe' && stderrText.length > 0 && globalThis.process?.stderr) {
-      globalThis.process.stderr.write(stderrText);
+    if (stdioNorm[2] === 'pipe' && stderrText.length > 0 && processModule.stderr) {
+      processModule.stderr.write(stderrText);
     }
   }
   const msg = stderrText.length > 0

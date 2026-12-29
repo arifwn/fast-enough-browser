@@ -61,14 +61,14 @@ class _FsError(Exception):
 def _to_js_error(runtime: Runtime, err: _FsError) -> js.Object:
     if err.custom_code == "ERR_FS_EISDIR":
         msg = f"Path is a directory: rm returned EISDIR (is a directory) {err.path}"
-        obj = runtime.realm.global_object.get("Error").construct(msg)
+        obj = runtime.error_constructor.construct(msg)
         obj.set("errno", float(errno_mod.EISDIR))
         obj.set("code", "ERR_FS_EISDIR")
         obj.set("syscall", "rm")
         obj.set("path", err.path)
         return obj
     if err.custom_code == "MKDTEMP_EEXIST":
-        return runtime.realm.global_object.get("Error").construct(
+        return runtime.error_constructor.construct(
             f"EEXIST: file already exists, mkdtemp '{err.path}XXXXXX'"
         )
     assert err.error is not None
