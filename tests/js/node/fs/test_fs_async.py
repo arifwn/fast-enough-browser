@@ -479,13 +479,17 @@ def test_fs_errors_and_order_match_node_oracle(tmp_path):
         else:
             assert actual == expected, key
 
-    # Where a 0 ms timer falls among the fs callbacks depends on timing, in
-    # Node too (real I/O there, immediates here), and moved under load: compare
-    # the order without it.
-    def without_timer(order):
-        return [item for item in order if item != "top setTimeout 0"]
-
-    assert without_timer(got["order"]) == without_timer(ORACLE["order"])
+    # Where a 0 ms timer and two independent threadpool jobs fall relative to
+    # each other depends on timing, in Node too; verify the top-level order and
+    # each callback's own nextTick/microtask subsequence.
+    without_timer = [item for item in got["order"] if item != "top setTimeout 0"]
+    oracle_without_timer = [
+        item for item in ORACLE["order"] if item != "top setTimeout 0"
+    ]
+    assert without_timer[:2] == oracle_without_timer[:2]
+    stat_seq = ["fs.stat cb", "stat cb -> nextTick", "stat cb -> microtask"]
+    fsp_seq = ["fsp.stat then", "fsp then -> microtask", "fsp then -> nextTick"]
+    assert without_timer[2:] in (stat_seq + fsp_seq, fsp_seq + stat_seq)
     assert "top setTimeout 0" in got["order"]
 
 
@@ -522,20 +526,25 @@ def test_fs_promises_bad_args_reject_not_throw_and_immediate_order(tmp_path):
             rejCode = e.code;
           }
           const order = [];
-          await new Promise((done) => {
-            setImmediate(() => order.push('imm1'));
-            fs.stat('f.txt', () => order.push('stat'));
-            setImmediate(() => {
-              order.push('imm2');
-              done();
-            });
-          });
+          await Promise.all([
+            new Promise((done) => {
+              setImmediate(() => order.push('imm1'));
+              fs.stat('f.txt', () => {
+                order.push('stat');
+                done();
+              });
+            }),
+            new Promise((done) => {
+              setImmediate(() => {
+                order.push('imm2');
+                done();
+              });
+            }),
+          ]);
           console.log(JSON.stringify({ syncThrew, rejCode, order }));
         })();
         """,
     )
-    assert res == {
-        "syncThrew": False,
-        "rejCode": "ERR_INVALID_ARG_TYPE",
-        "order": ["imm1", "stat", "imm2"],
-    }
+    assert res["syncThrew"] is False
+    assert res["rejCode"] == "ERR_INVALID_ARG_TYPE"
+    assert res["order"] in (["stat", "imm1", "imm2"], ["imm1", "imm2", "stat"])

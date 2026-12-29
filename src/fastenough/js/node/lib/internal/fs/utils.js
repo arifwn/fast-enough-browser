@@ -4,10 +4,70 @@
 const { Buffer } = require('buffer');
 const { codes } = require('internal/errors');
 const { setImmediate } = require('internal/timers/main');
+const binding = internalBinding('fs');
 
-const { Error, Number, Promise } = globalThis;
+const { Error, Number, Promise, Uint8Array } = globalThis;
 const { isView: ArrayBufferIsView } = ArrayBuffer;
 const { isInteger: NumberIsInteger } = Number;
+const { apply: ReflectApply } = Reflect;
+
+const DEFER = {};
+let captureSlot = null;
+let replaySlot = null;
+
+const ASYNC_OPS = [
+  ['openSync', 'openAsync'],
+  ['closeSync', 'closeAsync'],
+  ['fsyncSync', 'fsyncAsync'],
+  ['readSync', 'readAsync'],
+  ['writeSync', 'writeAsync'],
+  ['readFileSync', 'readFileAsync'],
+  ['writeFileSync', 'writeFileAsync'],
+  ['accessSync', 'accessAsync'],
+  ['statSync', 'statAsync'],
+  ['lstatSync', 'lstatAsync'],
+  ['fstatSync', 'fstatAsync'],
+  ['readdirSync', 'readdirAsync'],
+  ['mkdirSync', 'mkdirAsync'],
+  ['mkdtempSync', 'mkdtempAsync'],
+  ['rmSync', 'rmAsync'],
+  ['rmdirSync', 'rmdirAsync'],
+  ['unlinkSync', 'unlinkAsync'],
+  ['renameSync', 'renameAsync'],
+  ['copyFileSync', 'copyFileAsync'],
+  ['realpathSync', 'realpathAsync'],
+  ['readlinkSync', 'readlinkAsync'],
+  ['symlinkSync', 'symlinkAsync'],
+  ['linkSync', 'linkAsync'],
+  ['chmodSync', 'chmodAsync'],
+  ['utimesSync', 'utimesAsync'],
+  ['truncateSync', 'truncateAsync'],
+  ['ftruncateSync', 'ftruncateAsync'],
+];
+
+for (const [syncName, asyncName] of ASYNC_OPS) {
+  const origSync = binding[syncName];
+  binding[syncName] = function (...args) {
+    if (replaySlot !== null) {
+      const value = replaySlot.value;
+      replaySlot = null;
+      if (syncName === 'readSync') {
+        const buf = args[1];
+        const offset = args[2];
+        const bytes = new Uint8Array(value);
+        new Uint8Array(buf.buffer, buf.byteOffset + offset, bytes.byteLength).set(bytes);
+        return bytes.byteLength;
+      }
+      return value;
+    }
+    if (captureSlot !== null) {
+      captureSlot.asyncName = asyncName;
+      captureSlot.args = args;
+      throw DEFER;
+    }
+    return ReflectApply(origSync, this, args);
+  };
+}
 
 function validateCallback(cb) {
   if (typeof cb !== 'function') {
@@ -33,30 +93,79 @@ function validateSymlinkType(type) {
   );
 }
 
-// Schedule synchronous fs work on a later turn of the loop (no I/O phase yet).
-function schedule(work, cb) {
-  setImmediate(() => {
-    let result;
-    try {
-      result = work();
-    } catch (err) {
-      cb(err);
+function _runCaptured(work, onResult, onError) {
+  const captured = { asyncName: null, args: null };
+  captureSlot = captured;
+  let result;
+  try {
+    result = work();
+  } catch (err) {
+    captureSlot = null;
+    if (err !== DEFER) {
+      onError(err, true);
       return;
     }
-    if (result === undefined) cb(null);
-    else cb(null, result);
-  });
+    const asyncFn = binding[captured.asyncName];
+    ReflectApply(asyncFn, binding, [
+      ...captured.args,
+      (asyncErr, rawResult) => {
+        if (asyncErr != null) {
+          onError(asyncErr, false);
+          return;
+        }
+        replaySlot = { value: rawResult };
+        let finalResult;
+        try {
+          finalResult = work();
+        } catch (postErr) {
+          replaySlot = null;
+          onError(postErr, false);
+          return;
+        }
+        replaySlot = null;
+        onResult(finalResult, false);
+      },
+    ]);
+    return;
+  }
+  captureSlot = null;
+  onResult(result, true);
+}
+
+// Run synchronous fs work's binding syscall on the worker thread pool and
+// invoke `cb` in the poll phase.
+function schedule(work, cb) {
+  _runCaptured(
+    work,
+    (result, sync) => {
+      if (sync) {
+        setImmediate(() => {
+          if (result === undefined) cb(null);
+          else cb(null, result);
+        });
+      } else if (result === undefined) {
+        cb(null);
+      } else {
+        cb(null, result);
+      }
+    },
+    (err, sync) => {
+      if (sync) {
+        setImmediate(() => cb(err));
+      } else {
+        cb(err);
+      }
+    }
+  );
 }
 
 function runAsync(work) {
   return new Promise((resolve, reject) => {
-    setImmediate(() => {
-      try {
-        resolve(work());
-      } catch (err) {
-        reject(err);
-      }
-    });
+    _runCaptured(
+      work,
+      (result) => resolve(result),
+      (err) => reject(err)
+    );
   });
 }
 
