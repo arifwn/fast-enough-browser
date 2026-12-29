@@ -1,0 +1,462 @@
+{
+  "domExceptionConstants": [
+    [
+      "INDEX_SIZE_ERR",
+      1,
+      1
+    ],
+    [
+      "DOMSTRING_SIZE_ERR",
+      2,
+      2
+    ],
+    [
+      "HIERARCHY_REQUEST_ERR",
+      3,
+      3
+    ],
+    [
+      "WRONG_DOCUMENT_ERR",
+      4,
+      4
+    ],
+    [
+      "INVALID_CHARACTER_ERR",
+      5,
+      5
+    ],
+    [
+      "NO_DATA_ALLOWED_ERR",
+      6,
+      6
+    ],
+    [
+      "NO_MODIFICATION_ALLOWED_ERR",
+      7,
+      7
+    ],
+    [
+      "NOT_FOUND_ERR",
+      8,
+      8
+    ],
+    [
+      "NOT_SUPPORTED_ERR",
+      9,
+      9
+    ],
+    [
+      "INUSE_ATTRIBUTE_ERR",
+      10,
+      10
+    ],
+    [
+      "INVALID_STATE_ERR",
+      11,
+      11
+    ],
+    [
+      "SYNTAX_ERR",
+      12,
+      12
+    ],
+    [
+      "INVALID_MODIFICATION_ERR",
+      13,
+      13
+    ],
+    [
+      "NAMESPACE_ERR",
+      14,
+      14
+    ],
+    [
+      "INVALID_ACCESS_ERR",
+      15,
+      15
+    ],
+    [
+      "VALIDATION_ERR",
+      16,
+      16
+    ],
+    [
+      "TYPE_MISMATCH_ERR",
+      17,
+      17
+    ],
+    [
+      "SECURITY_ERR",
+      18,
+      18
+    ],
+    [
+      "NETWORK_ERR",
+      19,
+      19
+    ],
+    [
+      "ABORT_ERR",
+      20,
+      20
+    ],
+    [
+      "URL_MISMATCH_ERR",
+      21,
+      21
+    ],
+    [
+      "QUOTA_EXCEEDED_ERR",
+      22,
+      22
+    ],
+    [
+      "TIMEOUT_ERR",
+      23,
+      23
+    ],
+    [
+      "INVALID_NODE_TYPE_ERR",
+      24,
+      24
+    ],
+    [
+      "DATA_CLONE_ERR",
+      25,
+      25
+    ]
+  ],
+  "domExceptionInstances": [
+    {
+      "name": "Error",
+      "message": "",
+      "code": 0,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "IndexSizeError",
+      "message": "msg",
+      "code": 1,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "DOMStringSizeError",
+      "message": "msg",
+      "code": 0,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "HierarchyRequestError",
+      "message": "msg",
+      "code": 3,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "WrongDocumentError",
+      "message": "msg",
+      "code": 4,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "InvalidCharacterError",
+      "message": "msg",
+      "code": 5,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "NoDataAllowedError",
+      "message": "msg",
+      "code": 0,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "NoModificationAllowedError",
+      "message": "msg",
+      "code": 7,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "NotFoundError",
+      "message": "msg",
+      "code": 8,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "NotSupportedError",
+      "message": "msg",
+      "code": 9,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "InUseAttributeError",
+      "message": "msg",
+      "code": 10,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "InvalidStateError",
+      "message": "msg",
+      "code": 11,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "SyntaxError",
+      "message": "msg",
+      "code": 12,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "InvalidModificationError",
+      "message": "msg",
+      "code": 13,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "NamespaceError",
+      "message": "msg",
+      "code": 14,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "InvalidAccessError",
+      "message": "msg",
+      "code": 15,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "ValidationError",
+      "message": "msg",
+      "code": 0,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "TypeMismatchError",
+      "message": "msg",
+      "code": 17,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "SecurityError",
+      "message": "msg",
+      "code": 18,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "NetworkError",
+      "message": "msg",
+      "code": 19,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "AbortError",
+      "message": "msg",
+      "code": 20,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "URLMismatchError",
+      "message": "msg",
+      "code": 21,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "QuotaExceededError",
+      "message": "msg",
+      "code": 22,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "TimeoutError",
+      "message": "msg",
+      "code": 23,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "InvalidNodeTypeError",
+      "message": "msg",
+      "code": 24,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "DataCloneError",
+      "message": "msg",
+      "code": 25,
+      "isError": true,
+      "tag": "[object DOMException]"
+    },
+    {
+      "name": "CustomName",
+      "message": "msg",
+      "code": 0,
+      "isError": true,
+      "tag": "[object DOMException]"
+    }
+  ],
+  "eventMeta": {
+    "constants": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "type": "click",
+    "bubbles": true,
+    "cancelable": true,
+    "composed": true,
+    "defaultPrevented": true,
+    "returnValue": false,
+    "cancelBubble": true,
+    "isTrusted": false,
+    "target": null,
+    "currentTarget": null,
+    "srcElement": null,
+    "eventPhase": 0,
+    "composedPathBefore": [],
+    "timeStampType": "number",
+    "customDetail": {
+      "a": 1
+    },
+    "customDefaultDetail": null
+  },
+  "dispatchOrder": {
+    "log": [
+      [
+        "first",
+        true,
+        2,
+        true
+      ],
+      [
+        "fnSame",
+        true,
+        true
+      ],
+      [
+        "fnSame",
+        true,
+        true
+      ],
+      [
+        "obj",
+        true,
+        "obj",
+        "test"
+      ],
+      [
+        "once"
+      ],
+      [
+        "remover"
+      ],
+      [
+        "fnSame",
+        true,
+        true
+      ],
+      [
+        "fnSame",
+        true,
+        true
+      ],
+      [
+        "obj",
+        true,
+        "obj",
+        "test"
+      ],
+      [
+        "remover"
+      ],
+      [
+        "addedDuringDispatch"
+      ]
+    ],
+    "r1": true,
+    "r2": true,
+    "afterTarget": true,
+    "afterCurrent": null,
+    "afterPhase": 0
+  },
+  "passiveAndStop": {
+    "log2": [
+      [
+        "passive",
+        false
+      ],
+      [
+        "active",
+        true
+      ]
+    ],
+    "retP": false
+  },
+  "errors": {
+    "eventMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "message": "The \"type\" argument must be specified"
+    },
+    "customEventMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "message": "The \"type\" argument must be specified"
+    },
+    "addMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "message": "The \"type\" and \"listener\" arguments must be specified"
+    },
+    "addBadListener": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"listener\" argument must be an instance of EventListener. Received type number (123)"
+    },
+    "dispatchMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "message": "The \"event\" argument must be specified"
+    },
+    "dispatchBad": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"event\" argument must be an instance of Event. Received an instance of Object"
+    },
+    "reentrant": {
+      "err": true,
+      "name": "Error",
+      "code": "ERR_EVENT_RECURSION",
+      "message": "The event \"re\" is already being dispatched"
+    }
+  }
+}

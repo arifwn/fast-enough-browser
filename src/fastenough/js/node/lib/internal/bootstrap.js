@@ -103,6 +103,16 @@ const lazyGlobals = [
   ['TextDecoder', 'internal/encoding', 'TextDecoder'],
   // js-node-crypto.
   ['crypto', 'internal/crypto/webcrypto', 'crypto'],
+  // js-node-web.
+  ['URL', 'internal/url', 'URL'],
+  ['URLSearchParams', 'internal/url', 'URLSearchParams'],
+  ['DOMException', 'internal/web/dom_exception', 'DOMException'],
+  ['Event', 'internal/event_target', 'Event'],
+  ['CustomEvent', 'internal/event_target', 'CustomEvent'],
+  ['EventTarget', 'internal/event_target', 'EventTarget'],
+  ['AbortController', 'internal/abort_controller', 'AbortController'],
+  ['AbortSignal', 'internal/abort_controller', 'AbortSignal'],
+  ['structuredClone', 'internal/structured_clone', 'structuredClone'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {

@@ -1,0 +1,89 @@
+{
+  "controllerBasic": {
+    "before": {
+      "isEventTarget": true,
+      "sameSignal": true,
+      "aborted": false,
+      "reasonIsUndefined": true,
+      "onabort": true
+    },
+    "order": [
+      "L1",
+      "onabort",
+      "L2"
+    ],
+    "trusted": true,
+    "aborted": true,
+    "reasonIsDomEx": true,
+    "reasonName": "AbortError",
+    "reasonCode": 20,
+    "reasonMessage": "This operation was aborted"
+  },
+  "reasons": {
+    "abortNull": null,
+    "staticUndefName": "AbortError",
+    "staticUndefCode": 20,
+    "staticCustom": "stop"
+  },
+  "throwIfAborted": "stop",
+  "anyCases": {
+    "any1Aborted": true,
+    "any1Reason": "c2-reason",
+    "anyOrder": [
+      [
+        "any1",
+        "c2-reason"
+      ]
+    ],
+    "alreadyAborted": true,
+    "alreadyReason": "c1-reason",
+    "emptyAborted": false
+  },
+  "listenerWithSignal": [
+    "removable"
+  ],
+  "errors": {
+    "newSignal": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_ILLEGAL_CONSTRUCTOR",
+      "message": "Illegal constructor"
+    },
+    "timeoutNeg": {
+      "err": true,
+      "name": "RangeError",
+      "code": "ERR_OUT_OF_RANGE",
+      "message": "The value of \"delay\" is out of range. It must be >= 0 && <= 4294967295. Received -1"
+    },
+    "timeoutNaN": {
+      "err": true,
+      "name": "RangeError",
+      "code": "ERR_OUT_OF_RANGE",
+      "message": "The value of \"delay\" is out of range. It must be an integer. Received NaN"
+    },
+    "timeoutStr": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"delay\" argument must be of type number. Received type string ('10')"
+    },
+    "timeoutFloat": {
+      "err": true,
+      "name": "RangeError",
+      "code": "ERR_OUT_OF_RANGE",
+      "message": "The value of \"delay\" is out of range. It must be an integer. Received 1.5"
+    },
+    "anyNonIter": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "signals cannot be converted to sequence."
+    },
+    "anyBadElem": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "signals[0] is not of type AbortSignal."
+    }
+  }
+}

@@ -90,7 +90,7 @@ _REGEX_PREV_WORDS = {
 }
 
 
-_REPL_SETUP_JS = """(requireBuiltin, builtinModules, warn) => {
+_REPL_SETUP_JS = """(warn) => {
   const define = Object.defineProperty;
   let last = undefined;
   let lastError = undefined;
@@ -126,29 +126,6 @@ _REPL_SETUP_JS = """(requireBuiltin, builtinModules, warn) => {
       });
     },
   });
-
-  for (const name of builtinModules) {
-    if (name.includes('/') || name === 'module' ||
-        name === 'process' || name === 'console') {
-      continue;
-    }
-    define(globalThis, name, {
-      configurable: true,
-      enumerable: false,
-      get() {
-        const value = requireBuiltin(name);
-        define(globalThis, name, {
-          configurable: true, enumerable: false, writable: true, value,
-        });
-        return value;
-      },
-      set(value) {
-        define(globalThis, name, {
-          configurable: true, enumerable: false, writable: true, value,
-        });
-      },
-    });
-  }
 
   return {
     setLast(value) { if (!lockedLast) last = value; },
@@ -545,18 +522,13 @@ class ReplSession:
 
     def _setup_globals(self) -> js.Object:
         self.runtime._define_eval_globals("[repl]")
+        self.runtime.define_builtin_globals()
         realm = self.runtime.realm
         setup = realm.evaluate_script(_REPL_SETUP_JS, url="node:internal/repl/setup")
         warn = realm.host_function(
             lambda msg: _write_line(self.runtime.stdout, str(msg)), "warn", 1
         )
-        return realm.call(
-            setup,
-            None,
-            self.runtime._internal.get("requireBuiltin"),
-            self.runtime._internal.get("builtinModules"),
-            warn,
-        )
+        return realm.call(setup, None, warn)
 
     @property
     def prompt(self) -> str:

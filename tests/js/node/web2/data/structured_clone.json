@@ -1,0 +1,308 @@
+{
+  "primitives": [
+    [
+      "undef"
+    ],
+    [
+      "object",
+      null
+    ],
+    [
+      "boolean",
+      true
+    ],
+    [
+      "boolean",
+      false
+    ],
+    [
+      "number",
+      0
+    ],
+    [
+      "-0"
+    ],
+    [
+      "number",
+      42
+    ],
+    [
+      "number",
+      3.14
+    ],
+    [
+      "NaN"
+    ],
+    [
+      "Inf"
+    ],
+    [
+      "-Inf"
+    ],
+    [
+      "bigint",
+      "12345678901234567890"
+    ],
+    [
+      "string",
+      ""
+    ],
+    [
+      "string",
+      "hello"
+    ]
+  ],
+  "wrappersAndBuiltins": {
+    "bool": [
+      true,
+      true,
+      true
+    ],
+    "num": [
+      true,
+      true,
+      42.5
+    ],
+    "str": [
+      true,
+      true,
+      "abc",
+      false
+    ],
+    "big": [
+      true,
+      true,
+      "99"
+    ],
+    "date": [
+      true,
+      true,
+      1700000000000
+    ],
+    "re": [
+      true,
+      true,
+      "foo\\d+",
+      "gim",
+      0,
+      false
+    ]
+  },
+  "viewsClone": {
+    "shared": true,
+    "notOrig": true,
+    "u8_0": 10,
+    "u16_0": 10270,
+    "dv_0": 50
+  },
+  "transfer": {
+    "origDetached": true,
+    "clonedBytes": [
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "resizable": {
+    "byteLength": 4,
+    "maxByteLength": 8,
+    "resizable": true,
+    "val": 77
+  },
+  "containers": {
+    "mapOk": true,
+    "setOk": true,
+    "sparseLen": 4,
+    "sparseHas0": false,
+    "sparse1": "x",
+    "sparseExtra": "y",
+    "widgetPlain": true,
+    "widgetX": 7,
+    "widgetComp": 123,
+    "widgetHidden": false,
+    "getterCalls": 1,
+    "cycSelf": true,
+    "cycShared": true
+  },
+  "errorsCloned": [
+    {
+      "sameClass": true,
+      "name": "Error",
+      "message": "boom",
+      "cause": {
+        "why": "Error"
+      },
+      "hasStack": true
+    },
+    {
+      "sameClass": true,
+      "name": "EvalError",
+      "message": "boom",
+      "cause": {
+        "why": "EvalError"
+      },
+      "hasStack": true
+    },
+    {
+      "sameClass": true,
+      "name": "RangeError",
+      "message": "boom",
+      "cause": {
+        "why": "RangeError"
+      },
+      "hasStack": true
+    },
+    {
+      "sameClass": true,
+      "name": "ReferenceError",
+      "message": "boom",
+      "cause": {
+        "why": "ReferenceError"
+      },
+      "hasStack": true
+    },
+    {
+      "sameClass": true,
+      "name": "SyntaxError",
+      "message": "boom",
+      "cause": {
+        "why": "SyntaxError"
+      },
+      "hasStack": true
+    },
+    {
+      "sameClass": true,
+      "name": "TypeError",
+      "message": "boom",
+      "cause": {
+        "why": "TypeError"
+      },
+      "hasStack": true
+    },
+    {
+      "sameClass": true,
+      "name": "URIError",
+      "message": "boom",
+      "cause": {
+        "why": "URIError"
+      },
+      "hasStack": true
+    }
+  ],
+  "errorCauseCycle": true,
+  "domExceptionCloned": {
+    "isDom": true,
+    "name": "AbortError",
+    "message": "aborted",
+    "code": 20
+  },
+  "failedTransferNotDetached": true,
+  "cloneErrors": {
+    "noArgs": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "isDom": false,
+      "message": "The \"The value argument must be specified\" argument must be specified"
+    },
+    "badOpts": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "isDom": false,
+      "message": "Failed to execute 'structuredClone': Options cannot be converted to a dictionary"
+    },
+    "badTransfer": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "isDom": false,
+      "message": "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence."
+    },
+    "fn": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "() => {} could not be cloned."
+    },
+    "sym": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "Symbol(s) could not be cloned."
+    },
+    "weakMap": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "#<WeakMap> could not be cloned."
+    },
+    "weakSet": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "#<WeakSet> could not be cloned."
+    },
+    "weakRef": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "#<WeakRef> could not be cloned."
+    },
+    "promise": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "#<Promise> could not be cloned."
+    },
+    "url": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "Cannot clone object of unsupported type."
+    },
+    "usp": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "Cannot clone object of unsupported type."
+    },
+    "detachedInput": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "An ArrayBuffer is detached and could not be cloned."
+    },
+    "detachedTransfer": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "Cannot transfer object of unsupported type."
+    },
+    "dupTransfer": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "Transfer list contains duplicate ArrayBuffer"
+    },
+    "badTransferItem": {
+      "err": true,
+      "name": "DataCloneError",
+      "code": 25,
+      "isDom": true,
+      "message": "Found invalid value in transferList."
+    }
+  }
+}

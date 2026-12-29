@@ -1,0 +1,866 @@
+{
+  "parseCases": [
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": "user:pass",
+        "host": "example.com:8080",
+        "port": "8080",
+        "hostname": "example.com",
+        "hash": "#hash",
+        "search": "?query=string&x=1",
+        "query": "query=string&x=1",
+        "pathname": "/p/a/t/h",
+        "path": "/p/a/t/h?query=string&x=1",
+        "href": "http://user:pass@example.com:8080/p/a/t/h?query=string&x=1#hash"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": "user:pass",
+        "host": "example.com:8080",
+        "port": "8080",
+        "hostname": "example.com",
+        "hash": "#hash",
+        "search": "?query=string&x=1",
+        "query": {
+          "query": "string",
+          "x": "1"
+        },
+        "pathname": "/p/a/t/h",
+        "path": "/p/a/t/h?query=string&x=1",
+        "href": "http://user:pass@example.com:8080/p/a/t/h?query=string&x=1#hash"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "https:",
+        "slashes": true,
+        "auth": null,
+        "host": "example.com",
+        "port": null,
+        "hostname": "example.com",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/",
+        "path": "/",
+        "href": "https://example.com/"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": "user",
+        "host": "host",
+        "port": null,
+        "hostname": "host",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/path",
+        "path": "/path",
+        "href": "http://user@host/path"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "host",
+        "port": null,
+        "hostname": "host",
+        "hash": "#d%20e",
+        "search": "?a=b%20c",
+        "query": "a=b%20c",
+        "pathname": "/path%20with%20spaces",
+        "path": "/path%20with%20spaces?a=b%20c",
+        "href": "http://host/path%20with%20spaces?a=b%20c#d%20e"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "xn--bcher-kva.example",
+        "port": null,
+        "hostname": "xn--bcher-kva.example",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/p",
+        "path": "/p",
+        "href": "http://xn--bcher-kva.example/p"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "[::1]",
+        "port": null,
+        "hostname": "::1",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/a",
+        "path": "/a",
+        "href": "http://[::1]/a"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "[::1]:8080",
+        "port": "8080",
+        "hostname": "::1",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/a",
+        "path": "/a",
+        "href": "http://[::1]:8080/a"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "[2001:db8::1]:80",
+        "port": "80",
+        "hostname": "2001:db8::1",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/a",
+        "path": "/a",
+        "href": "http://[2001:db8::1]:80/a"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "file:",
+        "slashes": true,
+        "auth": null,
+        "host": "",
+        "port": null,
+        "hostname": "",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/etc/hosts",
+        "path": "/etc/hosts",
+        "href": "file:///etc/hosts"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "file:",
+        "slashes": true,
+        "auth": null,
+        "host": "localhost",
+        "port": null,
+        "hostname": "localhost",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/etc/hosts",
+        "path": "/etc/hosts",
+        "href": "file://localhost/etc/hosts"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "example.com",
+        "port": null,
+        "hostname": "example.com",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/foo/bar",
+        "path": "/foo/bar",
+        "href": "http://example.com/foo/bar"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "mailto:",
+        "slashes": null,
+        "auth": "a",
+        "host": "b.com",
+        "port": null,
+        "hostname": "b.com",
+        "hash": null,
+        "search": "?subject=hi",
+        "query": "subject=hi",
+        "pathname": null,
+        "path": "?subject=hi",
+        "href": "mailto:a@b.com?subject=hi"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "urn:",
+        "slashes": null,
+        "auth": null,
+        "host": "isbn:0451450523",
+        "port": "0451450523",
+        "hostname": "isbn",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": null,
+        "path": null,
+        "href": "urn:isbn:0451450523"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "javascript:",
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "alert(1)",
+        "path": "alert(1)",
+        "href": "javascript:alert(1)"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "javascript:",
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "//foo/bar",
+        "path": "//foo/bar",
+        "href": "javascript://foo/bar"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/foo/bar",
+        "path": "/foo/bar",
+        "href": "http:/foo/bar"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "custom:",
+        "slashes": true,
+        "auth": null,
+        "host": "host:1234",
+        "port": "1234",
+        "hostname": "host",
+        "hash": "#h",
+        "search": "?q=1",
+        "query": "q=1",
+        "pathname": "/path",
+        "path": "/path?q=1",
+        "href": "custom://host:1234/path?q=1#h"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "custom:",
+        "slashes": null,
+        "auth": null,
+        "host": "",
+        "port": null,
+        "hostname": "",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/path",
+        "path": "/path",
+        "href": "custom:/path"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "custom:",
+        "slashes": null,
+        "auth": null,
+        "host": "opaque",
+        "port": null,
+        "hostname": "opaque",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": null,
+        "path": null,
+        "href": "custom:opaque"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": "#h",
+        "search": "?q=1",
+        "query": {
+          "q": "1"
+        },
+        "pathname": "/relative/path",
+        "path": "/relative/path?q=1",
+        "href": "/relative/path?q=1#h"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "relative/path",
+        "path": "relative/path",
+        "href": "relative/path"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": "#h",
+        "search": "?only=query",
+        "query": {
+          "only": "query"
+        },
+        "pathname": null,
+        "path": "?only=query",
+        "href": "?only=query#h"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": "#only-hash",
+        "search": null,
+        "query": null,
+        "pathname": null,
+        "path": null,
+        "href": "#only-hash"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": "#b",
+        "search": "?a=1",
+        "query": "a=1",
+        "pathname": "//foo/bar",
+        "path": "//foo/bar?a=1",
+        "href": "//foo/bar?a=1#b"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": true,
+        "auth": null,
+        "host": "foo",
+        "port": null,
+        "hostname": "foo",
+        "hash": "#b",
+        "search": "?a=1",
+        "query": {
+          "a": "1"
+        },
+        "pathname": "/bar",
+        "path": "/bar?a=1",
+        "href": "//foo/bar?a=1#b"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": true,
+        "auth": null,
+        "host": "",
+        "port": null,
+        "hostname": "",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/triple/slash",
+        "path": "/triple/slash",
+        "href": "///triple/slash"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "host",
+        "port": null,
+        "hostname": "host",
+        "hash": null,
+        "search": "?query",
+        "query": "query",
+        "pathname": "/",
+        "path": "/?query",
+        "href": "http://host/?query"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "host",
+        "port": null,
+        "hostname": "host",
+        "hash": "#hash",
+        "search": null,
+        "query": null,
+        "pathname": "/",
+        "path": "/",
+        "href": "http://host/#hash"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "foo",
+        "port": null,
+        "hostname": "foo",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/bar",
+        "path": "/bar",
+        "href": "http://foo/bar"
+      }
+    },
+    {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_VALUE",
+      "message": "The argument 'url' http://a:b@c:d/e. Received 'Invalid port in url'"
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "example.com",
+        "port": null,
+        "hostname": "example.com",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/a",
+        "path": "/a",
+        "href": "http://example.com/a"
+      }
+    },
+    {
+      "ok": {
+        "protocol": null,
+        "slashes": null,
+        "auth": null,
+        "host": null,
+        "port": null,
+        "hostname": null,
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": null,
+        "path": null,
+        "href": ""
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": "a@b",
+        "host": "c",
+        "port": null,
+        "hostname": "c",
+        "hash": null,
+        "search": null,
+        "query": null,
+        "pathname": "/d",
+        "path": "/d",
+        "href": "http://a%40b@c/d"
+      }
+    },
+    {
+      "ok": {
+        "protocol": "http:",
+        "slashes": true,
+        "auth": null,
+        "host": "host",
+        "port": null,
+        "hostname": "host",
+        "hash": null,
+        "search": "?a=1&a=2&__proto__=x",
+        "query": {
+          "a": [
+            "1",
+            "2"
+          ],
+          "__proto__": "x"
+        },
+        "pathname": "/p",
+        "path": "/p?a=1&a=2&__proto__=x",
+        "href": "http://host/p?a=1&a=2&__proto__=x"
+      }
+    }
+  ],
+  "parseQueryProtoNull": true,
+  "formatCases": [
+    {
+      "ok": "http://example.com/a%20b"
+    },
+    {
+      "ok": "https://example.com:8443/foo/bar?a=1&b=2&b=3#sec"
+    },
+    {
+      "ok": "http://a.com/p?x=1"
+    },
+    {
+      "ok": "/a?x=1"
+    },
+    {
+      "ok": "/a?y=2"
+    },
+    {
+      "ok": "http://a:80"
+    },
+    {
+      "ok": "http://[::1]:8080/x"
+    },
+    {
+      "ok": "https://u:p@example.com/a%3Fb%23c#h"
+    },
+    {
+      "ok": "https://user:pass@xn--bcher-kva.example:8080/p?a=1#h"
+    },
+    {
+      "ok": "https://xn--bcher-kva.example:8080/p?a=1#h"
+    },
+    {
+      "ok": "https://user:pass@xn--bcher-kva.example:8080/p?a=1"
+    },
+    {
+      "ok": "https://user:pass@xn--bcher-kva.example:8080/p#h"
+    },
+    {
+      "ok": "https://user:pass@bücher.example:8080/p?a=1#h"
+    }
+  ],
+  "resolveCases": [
+    {
+      "ok": "/one/two/four"
+    },
+    {
+      "ok": "http://example.com/one"
+    },
+    {
+      "ok": "http://example.com/two"
+    },
+    {
+      "ok": "http://example.com/three"
+    },
+    {
+      "ok": "http://example.com/one/two?c=2"
+    },
+    {
+      "ok": "http://example.com/one/two?a=1#d"
+    },
+    {
+      "ok": "http://a.com/b/f/g"
+    },
+    {
+      "ok": "http://other.com/x"
+    },
+    {
+      "ok": "http://u:p@a.com/c"
+    },
+    {
+      "ok": "http://other.com/c"
+    },
+    {
+      "ok": "http://a.com/b/c?d=1"
+    },
+    {
+      "ok": "/a/d"
+    },
+    {
+      "ok": "a/d"
+    },
+    {
+      "ok": "http://a.com/b/"
+    },
+    {
+      "ok": "http://a.com/b/"
+    },
+    {
+      "ok": "http://a.com/b/"
+    }
+  ],
+  "domainCases": [
+    {
+      "d": "",
+      "ascii": "",
+      "unicode": ""
+    },
+    {
+      "d": "EXAMPLE.COM",
+      "ascii": "example.com",
+      "unicode": "example.com"
+    },
+    {
+      "d": "bücher.example",
+      "ascii": "xn--bcher-kva.example",
+      "unicode": "bücher.example"
+    },
+    {
+      "d": "BÜCHER.DE",
+      "ascii": "xn--bcher-kva.de",
+      "unicode": "bücher.de"
+    },
+    {
+      "d": "faß.de",
+      "ascii": "xn--fa-hia.de",
+      "unicode": "faß.de"
+    },
+    {
+      "d": "invalid\u0000",
+      "ascii": "",
+      "unicode": ""
+    },
+    {
+      "d": "127.0.0.1",
+      "ascii": "127.0.0.1",
+      "unicode": "127.0.0.1"
+    },
+    {
+      "d": "[::1]",
+      "ascii": "[::1]",
+      "unicode": "[::1]"
+    },
+    {
+      "d": "::1",
+      "ascii": "",
+      "unicode": ""
+    },
+    {
+      "d": "foo:80",
+      "ascii": "",
+      "unicode": ""
+    },
+    {
+      "d": "foo/bar",
+      "ascii": "foo",
+      "unicode": "foo"
+    },
+    {
+      "d": "foo?a",
+      "ascii": "foo",
+      "unicode": "foo"
+    },
+    {
+      "d": "user@foo",
+      "ascii": "",
+      "unicode": ""
+    },
+    {
+      "d": "0x7f.1",
+      "ascii": "127.0.0.1",
+      "unicode": "127.0.0.1"
+    },
+    {
+      "d": " foo ",
+      "ascii": "",
+      "unicode": ""
+    },
+    {
+      "d": "a\t\nb",
+      "ascii": "ab",
+      "unicode": "ab"
+    },
+    {
+      "d": "xn--bcher-kva.example",
+      "ascii": "xn--bcher-kva.example",
+      "unicode": "bücher.example"
+    }
+  ],
+  "httpOptionsCases": [
+    {
+      "protocol": "https:",
+      "hostname": "::1",
+      "hash": "#c",
+      "search": "?b=1",
+      "pathname": "/a",
+      "path": "/a?b=1",
+      "href": "https://u:p@[::1]:8080/a?b=1#c",
+      "port": 8080,
+      "auth": "u:p",
+      "nullProto": true
+    },
+    {
+      "protocol": "http:",
+      "hostname": "example.com",
+      "hash": "",
+      "search": "",
+      "pathname": "/path",
+      "path": "/path",
+      "href": "http://example.com/path",
+      "nullProto": true
+    },
+    {
+      "protocol": "http:",
+      "hostname": "example.com",
+      "hash": "",
+      "search": "",
+      "pathname": "/",
+      "path": "/",
+      "href": "http://user@example.com/",
+      "auth": "user:",
+      "nullProto": true
+    }
+  ],
+  "fileUrlCases": {
+    "posixPath": "/tmp/a b/c.txt",
+    "posixUrlObj": "/tmp/foo#bar",
+    "winPath": "C:\\foo\\bar baz.txt",
+    "winUnc": "\\\\server\\share\\file.txt",
+    "toFilePosix": "file:///tmp/a%20b%3Fc%23d%25e",
+    "toFilePosixSlash": "file:///tmp/dir/",
+    "toFileWin": "file:///C:/foo/bar%20baz/"
+  },
+  "errors": {
+    "parseNum": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"url\" argument must be of type string. Received type number (123)"
+    },
+    "formatNum": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"urlObject\" argument must be one of type object or string. Received type number (123)"
+    },
+    "resolveNum1": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"url\" argument must be of type string. Received type number (123)"
+    },
+    "resolveNum2": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"url\" argument must be of type string. Received type number (123)"
+    },
+    "domainAsciiMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "message": "The \"domain\" argument must be specified"
+    },
+    "domainUnicodeMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_MISSING_ARGS",
+      "message": "The \"domain\" argument must be specified"
+    },
+    "httpOptsMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"url\" argument must be of type object. Received undefined"
+    },
+    "fileToPathMissing": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"path\" argument must be of type string or an instance of URL. Received undefined"
+    },
+    "fileToPathScheme": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_URL_SCHEME",
+      "message": "The URL must be of scheme file"
+    },
+    "fileToPathEncodedSlash": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_FILE_URL_PATH",
+      "message": "File URL path must not include encoded / characters"
+    },
+    "fileToPathHost": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_FILE_URL_HOST",
+      "message": "File URL host must be \"localhost\" or empty on linux"
+    },
+    "pathToFileNum": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"path\" argument must be of type string. Received type number (123)"
+    }
+  }
+}

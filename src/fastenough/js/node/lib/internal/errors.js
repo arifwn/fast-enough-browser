@@ -258,4 +258,11 @@ E('ERR_STREAM_UNSHIFT_AFTER_END_EVENT', 'stream.unshift() after end event');
 E('ERR_STREAM_WRAP', 'Stream has StringDecoder set or is in objectMode');
 E('ERR_STREAM_WRITE_AFTER_END', 'write after end');
 
+// js-node-web.
+E('ERR_INVALID_TUPLE',
+  'Each query pair must be an iterable [name, value] tuple', TypeError);
+E('ERR_INVALID_URI', 'URI malformed', URIError);
+E('ERR_ARG_NOT_ITERABLE', '%s must be iterable', TypeError);
+E('ERR_EVENT_RECURSION', 'The event "%s" is already being dispatched');
+
 module.exports = { codes, E, describeReceived };

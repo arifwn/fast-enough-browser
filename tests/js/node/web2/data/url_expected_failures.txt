@@ -1,0 +1,5 @@
+# Expected failures for WPT URLSearchParams tests in tests/data/js-node/web/.
+# Grouped by cause: <file> :: <test name>
+
+# FormData is out of scope for js.node web phase 1.
+urlsearchparams-constructor.any.js :: URLSearchParams constructor, FormData.

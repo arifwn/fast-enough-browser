@@ -1,0 +1,19 @@
+{
+  "assert": "function",
+  "buffer": "object",
+  "console": "object",
+  "crypto": "object",
+  "events": "function",
+  "fs": "object",
+  "module": "object",
+  "os": "object",
+  "path": "object",
+  "process": "object",
+  "querystring": "object",
+  "string_decoder": "object",
+  "sys": "object",
+  "timers": "object",
+  "tty": "object",
+  "url": "object",
+  "util": "object"
+}
