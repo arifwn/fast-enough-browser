@@ -189,23 +189,24 @@ A generator costs far more than a function call: it is made, resumed, and ends b
 
 | Short path | Where | Taken when | Full path otherwise |
 | --- | --- | --- | --- |
-| Loads: literals, `this`, identifiers, member chains | `quick.load`, `references.identifier` | names are in declarative records or are own data properties of the global object; properties are data properties (or absent) on ordinary objects | `with`, accessors, proxies, typed arrays, namespaces, mapped `arguments`, `super`, private names |
+| Loads: literals, `this`, identifiers, member chains | `quick.load`, `references.identifier` | names are in declarative records or are own data properties of the global object; properties are data properties (or absent) on ordinary objects | `with`, accessors, proxies, namespaces, mapped `arguments`, `super`, private names |
 | Operators over loads: binary, `!`, `typeof`, `-`, then `&&`, `||`, `??` | `quick.operand`, `quick.condition` | the operator needs no conversion of an object | the operator's generator |
 | `=`, `+=` and the like, `++`, `--` | `quick.assign`, `quick.update` | a binding of a declarative record, or a write `set_now` can do | `reference_of` and `PutValue` |
 | `[[Get]]` | `objects.get_now` | every object on the way is ordinary for `[[Get]]` | `JSObject.get` |
+| `[[Get]]` of a typed array | `TypedArrayObject.get_exotic_now` | an element, a data property, or `length`, `byteLength`, `byteOffset` and `buffer` through the engine's own getters (`own_getters`) | `TypedArrayObject.get`, for other getters, other numeric strings and exotic prototypes |
 | `[[Set]]` | `objects.set_now` | a writable own data property, or a new one with no setter, read-only property or exotic object on the chain; array elements | `JSObject.set` |
 | `instanceof` | `operations.instanceof_now` | the default `Symbol.hasInstance`, a data `prototype`, ordinary prototypes | `instanceof_operator` |
 | Calls | `expressions._call` | the callee and arguments are loads, or need their own generator one by one; a built-in that runs no JS takes none | `evaluate_callee` for `super`, `with`, optional and computed shapes |
 | `if`, `?:`, `let`, `const`, `var`, object literals, `return` | `statements.py`, `expressions.py` | their expressions are as above | a generator from the point that needs it |
 
-A function body's `return`, and the statements of a plain block under `if`, run in their caller's generator. A call with plain parameters, defaults or a rest parameter binds them without one, and a sloppy function without `let`, `const` or `class` gets no second environment.
+A function body's `return` runs in its caller's generator. The statements of a block under `if` without declarations run with no generator until one needs it (`statements._block_from` does the rest); an `else if` is a turn of the same loop, and at most four `if` in blocks of each other nest on the Python stack. A call with plain parameters, defaults or a rest parameter binds them without one, and a sloppy function without `let`, `const` or `class` gets no second environment.
 
 **The rule for adding one.**
 
 1. It does exactly what the specification's steps would, or it gives up having changed nothing a script can see, and the full path starts from the beginning. So a short path only reads until it is sure, and its one write comes last.
 2. It raises nothing the full path would not raise, and `cx.node` is what the full path would have left (error positions and `stack` come from it).
 3. It never recurses with the shape of the program: `quick.py` puts one operator over loads and `&&`, `||` over operands, and a member or logical chain longer than `MAX_CHAIN` (8) misses at once, or each node of it would walk the rest again. A plain evaluator never calls `evaluate` on a node that could evaluate another plain evaluator's children.
-4. An exotic object is left to its own methods. The flags `plain_get`, `plain_chain` and `plain_set` are worked out from a class's methods when it is defined, so a new exotic class is left alone without being listed.
+4. An exotic object is left to its own methods (`get_exotic_now` is one, and gives `None` unless its class says otherwise). The flags `plain_get`, `plain_chain` and `plain_set` are worked out from a class's methods when it is defined, so a new exotic class is left alone without being listed.
 5. A loop still reaches the driver or `agent.charge` in every turn.
 6. A test in `tests/js/python/interpreter/test_short_paths.py` shows it cannot be told apart, and a measurement shows it is worth its lines.
 
@@ -231,6 +232,18 @@ A function body's `return`, and the statements of a plain block under `if`, run 
 | generator, per value | 34.0 | 32.6 |
 | typed array, per element | 46.2 | 46.6 |
 | `await`, per await | 39.6 | 39.7 |
+
+Since then (2026-12-30, master f3a2abb before; the stream code calls fewer functions for each chunk and checks it once, and `if` blocks and typed array reads take no generator):
+
+| | before | after |
+| --- | --- | --- |
+| `pipeline` of 2,000 chunks of 1 KiB | 2.80 s | 1.83 s |
+| `net` echo, 16 MiB | 1.23 s | 1.05 s |
+| 200 short connections | 2.59 s | 2.44 s |
+| typed array, per element | 44.0 us | 26.1 us |
+| `if` and `&&` on properties | 9.2 us | 8.1 us |
+
+Calls, closures, object literals, generators and `await` cost what they did.
 
 The `pipeline` program takes a fifth of the driver steps it took (5.4 million to 1.0 million). What is left is mostly JS calls, two generators each (the call expression and `[[Call]]`), and the blocks, tests and declarations that hold a call.
 
