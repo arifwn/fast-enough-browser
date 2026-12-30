@@ -6,6 +6,7 @@ evaluation runs nothing through the driver would otherwise never be stopped.
 
 from __future__ import annotations
 
+from itertools import islice
 from types import GeneratorType
 from typing import Any
 
@@ -216,19 +217,73 @@ _ONE_STATEMENT = frozenset(
 )
 
 
-def _if(node: Any, cx: Any) -> Any:
-    test = condition(node.test, cx)
-    if test is MISS:
-        return _if_of(node, None, cx)
-    branch = node.consequent if conversions.to_boolean(test) else node.alternate
-    if branch is None:
-        return Undefined
-    if type(branch) not in _ONE_STATEMENT:
+#: The same of a block without declarations.
+_IN_BLOCK = _ONE_STATEMENT | {nodes.EmptyStatement, nodes.VariableDeclaration}
+
+#: How many ``if`` in blocks of each other run on the Python stack.
+_MAX_NESTED_IF = 4
+
+
+def _if(node: Any, cx: Any, depth: int = 0) -> Any:
+    """At once while nothing needs a generator, blocks too, then a generator
+    for the rest.
+    """
+    while True:
+        test = condition(node.test, cx)
+        if test is MISS:
+            return _if_of(node, None, cx)
+        branch = node.consequent if conversions.to_boolean(test) else node.alternate
+        if branch is None:
+            return Undefined
+        kind = type(branch)
+        if kind is not nodes.IfStatement:
+            break
+        node = branch  # ``else if``, in this loop: a chain can be long
+    if kind in _ONE_STATEMENT:
+        result = EVAL[kind](branch, cx)
+        if type(result) is GeneratorType:
+            return _if_result(result)
+        return update_empty(result, Undefined)
+    if kind is not nodes.BlockStatement or block_declarations(branch):
         return _if_of(node, branch, cx)
-    result = EVAL[type(branch)](branch, cx)
-    if type(result) is GeneratorType:
-        return _if_result(result)
-    return update_empty(result, Undefined)
+    value: Any = Undefined
+    body = branch.body
+    for index, statement in enumerate(body):
+        kind = type(statement)
+        if kind in _IN_BLOCK:
+            result = EVAL[kind](statement, cx)
+        elif kind is nodes.IfStatement and depth < _MAX_NESTED_IF:
+            result = _if(statement, cx, depth + 1)
+        else:
+            return _block_from(None, body, index, value, cx)
+        if type(result) is GeneratorType:
+            return _block_from(result, body, index + 1, value, cx)
+        if type(result) is Abrupt:
+            return update_empty(result, value)
+        if result is not None:
+            value = result
+    return value
+
+
+def _block_from(pending: Any, body: list[Any], index: int, value: Any, cx: Any) -> Any:
+    """The rest of a block: ``pending`` if one of its statements has started,
+    then those from ``index``. ``value`` is the completion value so far.
+    """
+    if pending is not None:
+        result = yield pending
+        if type(result) is Abrupt:
+            return update_empty(result, value)
+        if result is not None:
+            value = result
+    for statement in islice(body, index, None):
+        result = EVAL[type(statement)](statement, cx)
+        if type(result) is GeneratorType:
+            result = yield result
+        if type(result) is Abrupt:
+            return update_empty(result, value)
+        if result is not None:
+            value = result
+    return value
 
 
 def _if_of(node: Any, branch: Any, cx: Any) -> Any:

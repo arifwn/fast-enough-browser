@@ -13,7 +13,7 @@ seen by whatever asks next.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, ClassVar
 
 from fastenough.js.api.values import Null, Undefined
 
@@ -21,7 +21,7 @@ from . import conversions
 from .buffers import ArrayBufferObject, ElementType
 from .descriptors import PropertyDescriptor
 from .errors import throw_range_error
-from .objects import Internal, JSObject, ordinary_own_property_keys
+from .objects import Internal, JSObject, array_index, ordinary_own_property_keys
 from .surrounding import current_agent
 
 __all__ = ["MAX_KEYS", "TypedArrayObject", "numeric_key"]
@@ -57,6 +57,10 @@ class TypedArrayObject(JSObject):
     """
 
     __slots__ = ("buffer", "byte_offset", "element", "fixed_length", "name")
+
+    #: The getters of ``%TypedArray%.prototype`` that run no JS and never
+    #: throw for a typed array (``builtins/typed_array.py`` fills it).
+    own_getters: ClassVar[set[Any]] = set()
 
     def __init__(self, prototype: Any, name: str, element: ElementType) -> None:
         super().__init__(prototype)
@@ -176,6 +180,32 @@ class TypedArrayObject(JSObject):
         if desc.value is not None:
             yield self.set_element(number, desc.value)
         return True
+
+    def get_exotic_now(self, key: Any) -> Any:
+        """An element, a data property, or what a getter in
+        :attr:`own_getters` gives.
+        """
+        index = array_index(key)
+        if index is not None:
+            return self.element_at(index)
+        if numeric_key(key) is not None:
+            return None
+        obj: Any = self
+        while True:
+            prop = obj.properties.get(key)
+            if prop is not None:
+                break
+            obj = obj.prototype
+            if obj is Null:
+                return Undefined
+            if not obj.plain_get:
+                return None
+        value = prop.value
+        if value is None:
+            behaviour = getattr(prop.get, "behaviour", None)
+            if behaviour in self.own_getters:
+                return behaviour(self, [], Undefined)
+        return value
 
     def get(self, key: Any, receiver: Any) -> Internal:
         number = numeric_key(key)

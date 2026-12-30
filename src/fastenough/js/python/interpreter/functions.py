@@ -128,8 +128,17 @@ class ESFunction(FunctionObject):
                     f"{from_code_units(name.value) if name else ''} "
                     "cannot be invoked without 'new'"
                 )
-            env = self._prepare(cx, Undefined)
-            self._bind_this(env, this)
+            # ``_prepare`` and, in strict code, ``_bind_this``.
+            env = FunctionEnvironment(self, Undefined)
+            cx.lexical_environment = cx.variable_environment = env
+            cx.private_environment = self.private_environment
+            cx.script = self.script
+            cx.strict = self.strict
+            if self.this_mode == "strict":
+                env.this_value = this
+                env.this_status = "initialized"
+            else:
+                self._bind_this(env, this)
             node = self.node
             info = node.info or function_info(node)
             if info.simple:

@@ -416,6 +416,11 @@ def length_getter(this: Any, args: list[Any], new_target: Any) -> Any:
     return float(_require(this).length() or 0)
 
 
+TypedArrayObject.own_getters.update(
+    (buffer_getter, byte_length, byte_offset, length_getter)
+)
+
+
 def to_string_tag(this: Any, args: list[Any], new_target: Any) -> Any:
     return this.name if isinstance(this, TypedArrayObject) else Undefined
 

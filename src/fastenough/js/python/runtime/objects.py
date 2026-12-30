@@ -219,6 +219,12 @@ class JSObject:
             return True
         return False
 
+    def get_exotic_now(self, key: Any) -> Any:
+        """:func:`get_now` of an object whose ``[[Get]]`` is not the ordinary
+        one, itself the receiver.
+        """
+        return None
+
     def own_property_keys(self) -> Internal:
         """``[[OwnPropertyKeys]]``."""
         yield from ()
@@ -251,6 +257,8 @@ def get_now(obj: Any, key: Any) -> Any:
     when only :meth:`JSObject.get` can tell (a getter, or an exotic object on
     the way). ``key`` is a property key.
     """
+    if not obj.plain_get:
+        return obj.get_exotic_now(key)
     while obj.plain_get:
         prop = obj.properties.get(key)
         if prop is not None:
