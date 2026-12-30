@@ -325,26 +325,23 @@ EventEmitter.prototype.removeAllListeners = function removeAllListeners(type) {
 };
 
 EventEmitter.prototype.emit = function emit(type, ...args) {
-  let doError = type === 'error';
   const events = this._events;
-  if (events !== undefined) {
-    if (doError && events[kErrorMonitor] !== undefined) {
+  if (type === 'error') {
+    if (events !== undefined && events[kErrorMonitor] !== undefined) {
       ReflectApply(EventEmitter.prototype.emit, this, [kErrorMonitor, ...args]);
     }
-    doError = doError && events.error === undefined;
-  } else if (!doError) {
-    return false;
-  }
-
-  if (doError) {
-    let er;
-    if (args.length > 0) er = args[0];
-    if (er instanceof Error) {
-      throw er;
+    if (events === undefined || events.error === undefined) {
+      let er;
+      if (args.length > 0) er = args[0];
+      if (er instanceof Error) {
+        throw er;
+      }
+      const err = new codes.ERR_UNHANDLED_ERROR(er);
+      err.context = er;
+      throw err;
     }
-    const err = new codes.ERR_UNHANDLED_ERROR(er);
-    err.context = er;
-    throw err;
+  } else if (events === undefined) {
+    return false;
   }
 
   const handler = events[type];

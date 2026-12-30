@@ -38,7 +38,7 @@ let ticks = [];
 let nextIndex = 0;
 
 function nextTick(callback, ...args) {
-  checkCallback(callback);
+  if (typeof callback !== 'function') checkCallback(callback);
   ticks[ticks.length] = { callback, args };
 }
 

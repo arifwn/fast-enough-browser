@@ -29,6 +29,7 @@ const {
 const { isArray: ArrayIsArray } = Array;
 const { isView: ArrayBufferIsView } = ArrayBuffer;
 const {
+  isInteger: NumberIsInteger,
   isNaN: NumberIsNaN,
   parseInt: NumberParseInt,
 } = Number;
@@ -158,20 +159,18 @@ Readable.prototype[EventEmitter.captureRejectionSymbol] = function (err) {
 };
 
 Readable.prototype.push = function (chunk, encoding) {
-  return readableAddChunkPushMode(this, chunk, encoding, false);
+  const state = this._readableState;
+  return state.objectMode
+    ? readableAddChunkObjectMode(this, state, chunk, false)
+    : readableAddChunkByteMode(this, state, chunk, encoding, false);
 };
 
 Readable.prototype.unshift = function (chunk, encoding) {
-  return readableAddChunkPushMode(this, chunk, encoding, true);
+  const state = this._readableState;
+  return state.objectMode
+    ? readableAddChunkObjectMode(this, state, chunk, true)
+    : readableAddChunkByteMode(this, state, chunk, encoding, true);
 };
-
-function readableAddChunkPushMode(stream, chunk, encoding, addToFront) {
-  const state = stream._readableState;
-  if (state.objectMode) {
-    return readableAddChunkObjectMode(stream, state, chunk, addToFront);
-  }
-  return readableAddChunkByteMode(stream, state, chunk, encoding, addToFront);
-}
 
 function readableAddChunkByteMode(stream, state, chunk, encoding, addToFront) {
   if (chunk === null) {
@@ -180,8 +179,9 @@ function readableAddChunkByteMode(stream, state, chunk, encoding, addToFront) {
     return false;
   }
 
-  let er;
-  if (typeof chunk === 'string') {
+  if (chunk instanceof Buffer) {
+    encoding = '';
+  } else if (typeof chunk === 'string') {
     encoding = encoding || state.defaultEncoding;
     if (state.encoding !== encoding) {
       if (addToFront && state.encoding) {
@@ -191,21 +191,15 @@ function readableAddChunkByteMode(stream, state, chunk, encoding, addToFront) {
         encoding = '';
       }
     }
-  } else if (Buffer.isBuffer(chunk)) {
-    encoding = '';
   } else if (ArrayBufferIsView(chunk)) {
     chunk = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     encoding = '';
   } else {
-    er = new codes.ERR_INVALID_ARG_TYPE(
+    destroyImpl.errorOrDestroy(stream, new codes.ERR_INVALID_ARG_TYPE(
       'chunk',
       ['string', 'Buffer', 'TypedArray', 'DataView'],
       chunk
-    );
-  }
-
-  if (er) {
-    destroyImpl.errorOrDestroy(stream, er);
+    ));
     return false;
   }
 
@@ -231,21 +225,14 @@ function readableAddChunkObjectMode(stream, state, chunk, addToFront) {
 }
 
 function addChunk(stream, state, chunk, addToFront) {
-  if (state.ended) {
-    if (addToFront) {
-      if (state.endEmitted) {
-        destroyImpl.errorOrDestroy(
-          stream,
-          new codes.ERR_STREAM_UNSHIFT_AFTER_END_EVENT()
-        );
-      } else if (state.destroyed || state.errored) {
-        return false;
-      } else {
-        doPush(stream, state, chunk, true);
-      }
-    } else {
-      destroyImpl.errorOrDestroy(stream, new codes.ERR_STREAM_PUSH_AFTER_EOF());
-    }
+  // Until the 'end' event a chunk can still be put back.
+  if (state.ended && (!addToFront || state.endEmitted)) {
+    destroyImpl.errorOrDestroy(
+      stream,
+      addToFront
+        ? new codes.ERR_STREAM_UNSHIFT_AFTER_END_EVENT()
+        : new codes.ERR_STREAM_PUSH_AFTER_EOF()
+    );
     return false;
   }
 
@@ -253,10 +240,6 @@ function addChunk(stream, state, chunk, addToFront) {
     return false;
   }
 
-  return doPush(stream, state, chunk, addToFront);
-}
-
-function doPush(stream, state, chunk, addToFront) {
   if (!addToFront) {
     state.reading = false;
   }
@@ -296,7 +279,7 @@ function doPush(stream, state, chunk, addToFront) {
     }
   }
 
-  maybeReadMore(stream, state);
+  if (!state.readingMore) maybeReadMore(stream, state);
 
   return !state.ended && state.length < state.highWaterMark;
 }
@@ -348,16 +331,15 @@ function howMuchToRead(n, state) {
 
 Readable.prototype.read = function (n) {
   const state = this._readableState;
-  state.destroyed = state.destroyed; // keep property access predictable
   if (state.errored) {
     return null;
   }
 
   const nOrig = n;
-  if (n !== undefined) {
-    n = NumberParseInt(n, 10);
-  } else {
+  if (n === undefined) {
     n = NaN;
+  } else if (!NumberIsInteger(n)) {
+    n = NumberParseInt(n, 10);
   }
   const nParsed = n;
 
@@ -826,9 +808,8 @@ function flow(stream) {
 
 function flowSync(stream, state) {
   while (state.flowing && state.length > 0) {
-    const n = state.objectMode ? 1 : state.buffer.first().length;
-    const chunk = fromList(n, state);
-    state.length -= n;
+    const chunk = state.buffer.shift();
+    state.length -= state.objectMode ? 1 : chunk.length;
     if (state.multiAwaitDrain) {
       state.awaitDrainWriters.clear();
     } else {

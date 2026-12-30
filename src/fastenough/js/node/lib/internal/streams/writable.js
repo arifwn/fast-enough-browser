@@ -154,38 +154,19 @@ function writeAfterEnd(stream, cb) {
   destroyImpl.errorOrDestroy(stream, er);
 }
 
-function validChunk(stream, state, chunk, cb) {
-  let er;
-  if (chunk === undefined) {
-    er = new codes.ERR_INVALID_ARG_TYPE(
-      'chunk',
-      ['string', 'Buffer', 'TypedArray', 'DataView'],
-      chunk
-    );
-  } else if (!state.objectMode) {
-    const isString = typeof chunk === 'string';
-    if (!isString && !Buffer.isBuffer(chunk) && !ArrayBufferIsView(chunk)) {
-      er = new codes.ERR_INVALID_ARG_TYPE(
-        'chunk',
-        ['string', 'Buffer', 'TypedArray', 'DataView'],
-        chunk
-      );
-    }
-  }
-  if (er) {
-    destroyImpl.errorOrDestroy(stream, er);
-    nextTick(cb, er);
-    return false;
-  }
-  return true;
+// Only object mode gets here with `undefined`: byte mode has thrown.
+function undefinedChunk(stream, chunk, cb) {
+  const er = new codes.ERR_INVALID_ARG_TYPE(
+    'chunk',
+    ['string', 'Buffer', 'TypedArray', 'DataView'],
+    chunk
+  );
+  destroyImpl.errorOrDestroy(stream, er);
+  nextTick(cb, er);
 }
 
 Writable.prototype.write = function (chunk, encoding, cb) {
-  return _write(this, chunk, encoding, cb);
-};
-
-function _write(stream, chunk, encoding, cb) {
-  const state = stream._writableState;
+  const state = this._writableState;
 
   if (typeof encoding === 'function') {
     cb = encoding;
@@ -207,8 +188,8 @@ function _write(stream, chunk, encoding, cb) {
 
   if (!state.objectMode) {
     if (typeof chunk === 'string') {
-      // keep as string for validChunk / decodeStrings
-    } else if (Buffer.isBuffer(chunk)) {
+      // `writeOrBuffer` decodes it
+    } else if (chunk instanceof Buffer) {
       encoding = 'buffer';
     } else if (ArrayBufferIsView(chunk)) {
       chunk = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
@@ -222,18 +203,19 @@ function _write(stream, chunk, encoding, cb) {
     }
   }
 
-  let ret = false;
   if (state.ended) {
-    writeAfterEnd(stream, cb);
+    writeAfterEnd(this, cb);
   } else if (state.destroyed) {
     const er = new codes.ERR_STREAM_DESTROYED('write');
     nextTick(cb, er);
-  } else if (validChunk(stream, state, chunk, cb)) {
+  } else if (chunk === undefined) {
+    undefinedChunk(this, chunk, cb);
+  } else {
     state.pendingcb++;
-    ret = writeOrBuffer(stream, state, chunk, encoding, cb);
+    return writeOrBuffer(this, state, chunk, encoding, cb);
   }
 
-  return ret;
+  return false;
 };
 
 Writable.prototype.cork = function () {
@@ -269,7 +251,7 @@ function decodeChunk(state, chunk, encoding) {
 }
 
 function writeOrBuffer(stream, state, chunk, encoding, callback) {
-  if (!state.objectMode && state.decodeStrings !== false && typeof chunk === 'string') {
+  if (typeof chunk === 'string' && !state.objectMode && state.decodeStrings !== false) {
     chunk = Buffer.from(chunk, encoding);
     encoding = 'buffer';
   }
@@ -349,13 +331,10 @@ function onwrite(stream, er) {
       onwriteError(stream, state, er, cb);
     }
   } else {
-    const finished = needFinish(state);
-
     if (
-      !finished &&
+      state.buffered.length > state.bufferedIndex &&
       !state.corked &&
-      !state.bufferProcessing &&
-      state.buffered.length > state.bufferedIndex
+      !state.bufferProcessing
     ) {
       clearBuffer(stream, state);
     }
@@ -388,7 +367,7 @@ function afterWriteTick({ stream, state, count, cb }) {
 
 function afterWrite(stream, state, count, cb) {
   const needDrain =
-    !state.ending && !stream.destroyed && state.length === 0 && state.needDrain;
+    state.needDrain && !state.ending && state.length === 0 && !stream.destroyed;
   if (needDrain) {
     state.needDrain = false;
     stream.emit('drain');
@@ -403,7 +382,7 @@ function afterWrite(stream, state, count, cb) {
     errorBuffer(state, state.errored);
   }
 
-  finishMaybe(stream, state, !state.finalCalled);
+  if (state.ending) finishMaybe(stream, state, !state.finalCalled);
 }
 
 function errorBuffer(state, err) {
