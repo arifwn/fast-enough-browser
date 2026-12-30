@@ -84,11 +84,14 @@ def same_value_zero(x: Any, y: Any) -> bool:
 
 def is_strictly_equal(x: Any, y: Any) -> bool:
     """``IsStrictlyEqual`` (``sec-isstrictlyequal``)."""
-    if not same_type(x, y):
-        return False
-    if type(x) is float:
-        return x == y
-    return same_value_non_number(x, y)
+    kind = type(x)
+    if kind is float:
+        return type(y) is float and x == y
+    if x is y:
+        return True
+    if kind is str:
+        return type(y) is str and x == y
+    return same_type(x, y) and same_value_non_number(x, y)
 
 
 def is_loosely_equal(x: Any, y: Any) -> Generator[Any, Any, bool]:

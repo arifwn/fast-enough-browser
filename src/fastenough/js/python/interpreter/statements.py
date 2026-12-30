@@ -232,7 +232,9 @@ def _if(node: Any, cx: Any, depth: int = 0) -> Any:
         test = condition(node.test, cx)
         if test is MISS:
             return _if_of(node, None, cx)
-        branch = node.consequent if conversions.to_boolean(test) else node.alternate
+        if type(test) is not bool:
+            test = conversions.to_boolean(test)
+        branch = node.consequent if test else node.alternate
         if branch is None:
             return Undefined
         kind = type(branch)

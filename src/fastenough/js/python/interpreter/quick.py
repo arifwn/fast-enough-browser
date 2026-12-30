@@ -87,13 +87,23 @@ def member(node: Any, base: Any, cx: Any) -> Any:
     """The read of the ``MemberExpression`` ``node`` from the value of its
     object: a data property, or one that is not there.
     """
-    key = property_key(node, cx)
-    if key is MISS:
-        return MISS
-    if base is Undefined or base is Null:
-        return MISS  # an error, or an optional chain that stops
+    if node.computed:
+        key = property_key(node, cx)
+        if key is MISS:
+            return MISS
+    else:
+        prop = node.property
+        if type(prop) is not nodes.Identifier:  # ``#private``
+            return MISS
+        key = prop.name
     if isinstance(base, JSObject):
-        value = get_now(base, key)
+        # The start of ``get_now``: most reads are of an own data property.
+        prop = base.properties.get(key) if base.plain_get else None
+        value = None if prop is None else prop.value
+        if value is None:
+            value = get_now(base, key)
+    elif base is Undefined or base is Null:
+        return MISS  # an error, or an optional chain that stops
     elif type(base) is str:
         if key == "length":
             value = float(len(base))
@@ -133,6 +143,9 @@ def load(node: Any, cx: Any) -> Any:
                 break
             value = member(step, value, cx)
         return value
+    if type(target) is nodes.Identifier:  # as ``_leaf``
+        value = identifier(target, cx)
+        return MISS if type(value) is GeneratorType else member(node, value, cx)
     value = _leaf(target, cx)
     return value if value is MISS else member(node, value, cx)
 
@@ -164,6 +177,8 @@ def _unary(node: Any, cx: Any) -> Any:
     operator = node.operator
     if operator == "!":
         value = load(node.argument, cx)
+        if type(value) is bool:
+            return not value
         return value if value is MISS else not conversions.to_boolean(value)
     if operator == "typeof":
         argument = node.argument
@@ -212,7 +227,10 @@ def short_circuits(operator: str, value: Any) -> bool:
 
 def condition(node: Any, cx: Any) -> Any:
     """An operand, or operands joined by ``&&``, ``||`` and ``??``."""
-    if type(node) is not nodes.LogicalExpression:
+    kind = type(node)
+    if kind is not nodes.LogicalExpression:
+        if kind is nodes.MemberExpression:
+            return load(node, cx)
         return operand(node, cx)
     spine = []
     while type(node) is nodes.LogicalExpression:
@@ -224,8 +242,12 @@ def condition(node: Any, cx: Any) -> Any:
     for logical in reversed(spine):
         if value is MISS:
             break
-        if not short_circuits(logical.operator, value):
-            value = operand(logical.right, cx)
+        if type(value) is bool and logical.operator != "??":
+            if value is (logical.operator == "||"):
+                continue
+        elif short_circuits(logical.operator, value):
+            continue
+        value = operand(logical.right, cx)
     return value
 
 
