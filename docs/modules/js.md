@@ -147,12 +147,12 @@ Environment records, private names and the arguments objects are in `js.python.r
 
 **Not implemented yet.** Proper tail calls, as in V8.
 
-**test262** (commit `3bdf15a6`, scenarios, after round 3's second wave; a timeout counts as a failure). Nothing is unsupported, and every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: 12 tests need more than 20 million steps in loops of their own (six `copyWithin` scenarios, four of `decodeURI` and `decodeURIComponent`, two of one `\S+` test), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Skipped are features after ES2025, `SharedArrayBuffer`, `Atomics` and the host features `$262` lacks. The first wave passed 62,210, round 2 53,814. The table below is from before the runner did `buildString` itself (see "test262"): 894 `built-ins` scenarios that timed out in that helper now pass.
+**test262** (commit `3bdf15a6`, scenarios, after round 3's second wave; a timeout counts as a failure). Nothing is unsupported, and every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: 12 tests need more than 20 million steps in loops of their own (six `copyWithin` scenarios, four of `decodeURI` and `decodeURIComponent`, two of one `\S+` test), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Skipped are features after ES2025, `SharedArrayBuffer`, `Atomics` and the host features `$262` lacks. The first wave passed 62,210, round 2 53,814. The `built-ins` and `all` rows include the 894 scenarios that pass since the runner does `buildString` itself (see "test262", 2026-12-30).
 
 | Directory under `test/` | pass | fail | unsupported | skip |
 | --- | --- | --- | --- | --- |
 | `annexB` | 1229 | 0 | 0 | 124 |
-| `built-ins` | 34156 | 927 | 0 | 12620 |
+| `built-ins` | 35050 | 33 | 0 | 12620 |
 | `language/arguments-object` | 458 | 2 | 0 | 0 |
 | `language/asi` | 204 | 0 | 0 | 0 |
 | `language/block-scope` | 287 | 0 | 0 | 0 |
@@ -181,7 +181,7 @@ Environment records, private names and the arguments objects are in `js.python.r
 | `language/statements` | 17815 | 18 | 0 | 401 |
 | `language/types` | 211 | 0 | 0 | 0 |
 | `language/white-space` | 134 | 0 | 0 | 0 |
-| `all` | 79081 | 963 | 0 | 14027 |
+| `all` | 79975 | 69 | 0 | 14027 |
 
 ## Short paths
 
@@ -564,7 +564,7 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 On `test/language/{module-code,import,export}`, `expressions/import.meta` and `expressions/dynamic-import` (1,760 files, scenarios) after `import()`, top-level `await` and async functions: 1,729 pass, none fail, 859 skip (features after ES2025) and 81 are unsupported (async generators 63, `for await` 18). Those 81 pass since async generators were merged. The runner performs a microtask checkpoint after a module test's evaluation, so that a top-level `await` finishes before the module's error is read.
 
-The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. With `-j N` the tests run in N worker processes, each limited to 1 GiB of address space (`--memory`; that counts what is reserved, not only what is resident, and a worker reserves about 270 MB and uses under 100 MB on the RegExp tests that build strings of all of Unicode; so a runaway test is a `MemoryError`, counted as that test's failure, rather than a visit from the out-of-memory killer), each marked on Linux as the first to be killed if the machine runs out all the same (`oom_score_adj` 1000, pool workers only), and in UTC (`--tz`, so that the expected failures are the same everywhere; `Date` tests fail in zones whose old offsets have seconds, such as Asia/Jakarta before 1924, in V8 too). A worker that dies anyway has its unfinished files run again one at a time, and the one it dies on fails. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. Choose `-j` by the memory there is as well as by the cores.
+The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. With `-j N` the tests run in N worker processes, each limited to 1 GiB of address space (`--memory`; that counts what is reserved, not only what is resident, and a worker reserves about 270 MB and uses under 100 MB on the RegExp tests that build strings of all of Unicode; so a runaway test is a `MemoryError`, counted as that test's failure, rather than a visit from the out-of-memory killer), each marked on Linux as the first to be killed if the machine runs out all the same (`oom_score_adj` 1000, pool workers only), and in UTC (`--tz`, so that the expected failures are the same everywhere; `Date` tests fail in zones whose old offsets have seconds, such as Asia/Jakarta before 1924, in V8 too). A worker that dies anyway has its unfinished files run again one at a time, and the one it dies on fails. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. Choose `-j` by the memory there is as well as by the cores. The full run took 37 minutes with `-j 4` (2026-12-30), all its processes together at most 961 MB of RSS.
 
 A run also prints its slowest files (`--slowest N`, 10 by default) and keeps each file's time in `.fastenough-times.json` in the checkout, where every worktree finds it, also when it is interrupted (`test262/times.py`). The next run starts the slowest files first, in tasks of at most 50 files (fewer when there are few files for each worker) or about 10 seconds, so that no worker is left alone with a slow file at the end; a file without a time counts as 0.2 s. The times only decide the order, never a result, and a run of some paths leaves the others' times.
 
