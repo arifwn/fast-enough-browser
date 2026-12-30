@@ -6,6 +6,8 @@ v26.15.0.
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
 from fastenough import js
@@ -421,6 +423,7 @@ def test_ten_million_elements_are_filled_and_summed():
 def test_the_step_budget_stops_work_over_a_large_array(script):
     with pytest.raises(js.Terminated):
         evaluate(script, steps=100_000)
+    gc.collect()  # a realm is a cycle, and its 80 MB would wait for a collection
 
 
 def test_interrupt_stops_work_over_a_large_array():
@@ -430,6 +433,8 @@ def test_interrupt_stops_work_over_a_large_array():
     realm.global_object.set("stop", stop)
     with pytest.raises(js.Terminated):
         realm.evaluate_script(BIG + "stop(); a.fill(1); a.fill(2)")
+    del agent, realm, stop
+    gc.collect()
 
 
 # An Array source is read at once where no script can tell, and only there.

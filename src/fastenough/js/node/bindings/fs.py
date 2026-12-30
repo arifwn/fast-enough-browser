@@ -123,6 +123,9 @@ class _WorkerPool:
             if item is None:
                 return
             item()
+            # The job refers to its runtime, and the pool is only shut down
+            # when that is freed: do not hold the job while waiting.
+            del item
 
     def shutdown(self) -> None:
         with self._lock:
